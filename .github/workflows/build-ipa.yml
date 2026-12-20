@@ -1,0 +1,92 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Decode embedded programs
+        run: |
+          base64 -D -i RaadTeacher/Resources/generator.html.gz.b64 -o /tmp/generator.html.gz
+          gunzip -c /tmp/generator.html.gz > RaadTeacher/Resources/generator.html
+          base64 -D -i RaadTeacher/Resources/sijilli.html.gz.b64 -o /tmp/sijilli.html.gz
+          gunzip -c /tmp/sijilli.html.gz > RaadTeacher/Resources/sijilli.html
+          rm RaadTeacher/Resources/generator.html.gz.b64 RaadTeacher/Resources/sijilli.html.gz.b64
+          ls -lh RaadTeacher/Resources/
+
+      - name: Generate app icon
+        run: |
+          python3 - <<'PY'
+          import struct, zlib
+          w = h = 1024
+          rows = []
+          for y in range(h):
+              row = bytearray(b'\x00')
+              for x in range(w):
+                  # Deep teal background, cream open-book shape, gold spine.
+                  r, g, b = 13, 110, 99
+                  if 190 <= x <= 834 and 300 <= y <= 760:
+                      r, g, b = 250, 246, 231
+                  if 492 <= x <= 532 and 280 <= y <= 780:
+                      r, g, b = 201, 151, 43
+                  if 250 <= x <= 450 and y in range(400, 421):
+                      r, g, b = 13, 110, 99
+                  if 574 <= x <= 774 and y in range(400, 421):
+                      r, g, b = 13, 110, 99
+                  if 250 <= x <= 450 and y in range(500, 521):
+                      r, g, b = 13, 110, 99
+                  if 574 <= x <= 774 and y in range(500, 521):
+                      r, g, b = 13, 110, 99
+                  row += bytes([r, g, b, 255])
+              rows.append(bytes(row))
+          raw = b''.join(rows)
+          def chunk(t, d):
+              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+          png = b'\x89PNG\r\n\x1a\n'
+          png += chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0))
+          png += chunk(b'IDAT', zlib.compress(raw))
+          png += chunk(b'IEND', b'')
+          open('RaadTeacher/Assets.xcassets/AppIcon.appiconset/icon-1024.png', 'wb').write(png)
+          PY
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild \
+            -project RaadTeacher.xcodeproj \
+            -scheme RaadTeacher \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/RaadTeacher.app"
+          test -f "$APP_PATH/generator.html"
+          test -f "$APP_PATH/sijilli.html"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r RaadTeacher-1.0.0-unsigned.ipa Payload
+          ls -lh RaadTeacher-1.0.0-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: RaadTeacher-ipa
+          path: RaadTeacher-1.0.0-unsigned.ipa
+          if-no-files-found: error
