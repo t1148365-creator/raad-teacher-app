@@ -1,0 +1,451 @@
+import Foundation
+import UIKit
+import UniformTypeIdentifiers
+import WebKit
+
+@MainActor
+final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate, UIDocumentPickerDelegate {
+    let kind: ProgramKind
+    weak var store: AppStore?
+    weak var webView: WKWebView?
+
+    private var openPanelCompletion: (([URL]?) -> Void)?
+    private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+
+    init(kind: ProgramKind, store: AppStore) {
+        self.kind = kind
+        self.store = store
+    }
+
+    // MARK: - JavaScript bridge
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard let body = message.body as? [String: Any],
+              let type = body["type"] as? String else {
+            return
+        }
+
+        switch type {
+        case "storage-set":
+            if let key = body["key"] as? String, let value = body["value"] as? String {
+                store?.storageSet(program: kind.rawValue, key: key, value: value)
+            }
+        case "storage-remove":
+            if let key = body["key"] as? String {
+                store?.storageRemove(program: kind.rawValue, key: key)
+            }
+        case "storage-clear":
+            store?.storageClear(program: kind.rawValue)
+        case "share-files":
+            shareFiles(from: body)
+        case "share-text":
+            var items: [Any] = []
+            if let text = body["text"] as? String, !text.isEmpty { items.append(text) }
+            if let urlText = body["url"] as? String, let url = URL(string: urlText) { items.append(url) }
+            if !items.isEmpty { store?.share(items: items) }
+        case "clipboard":
+            if let text = body["text"] as? String {
+                UIPasteboard.general.string = text
+            }
+        case "print":
+            printWebView()
+        case "open-external":
+            if let text = body["url"] as? String, let url = URL(string: text) {
+                UIApplication.shared.open(url)
+            }
+        default:
+            break
+        }
+    }
+
+    private func shareFiles(from body: [String: Any]) {
+        guard let files = body["files"] as? [[String: Any]], !files.isEmpty else { return }
+        if files.count == 1,
+           let name = files[0]["name"] as? String,
+           let base64 = files[0]["base64"] as? String,
+           let data = Data(base64Encoded: base64) {
+            store?.shareFile(data: data, filename: name)
+            return
+        }
+
+        var urls: [URL] = []
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RaadTeacherShares", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for file in files {
+            guard let name = file["name"] as? String,
+                  let base64 = file["base64"] as? String,
+                  let data = Data(base64Encoded: base64) else { continue }
+            let url = directory.appendingPathComponent(AppStore.safeFilename(name))
+            if (try? data.write(to: url, options: .atomic)) != nil {
+                urls.append(url)
+            }
+        }
+        if !urls.isEmpty {
+            store?.share(items: urls)
+        }
+    }
+
+    private func printWebView() {
+        guard let webView else { return }
+        let controller = UIPrintInteractionController.shared
+        controller.printFormatter = webView.viewPrintFormatter()
+        controller.present(animated: true, completionHandler: nil)
+    }
+
+    // MARK: - Navigation and downloads
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        if ["tel", "mailto", "sms", "tg"].contains(url.scheme?.lowercased() ?? "") {
+            UIApplication.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        if navigationAction.navigationType == .linkActivated,
+           let scheme = url.scheme?.lowercased(),
+           ["http", "https"].contains(scheme) {
+            UIApplication.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        navigationAction: WKNavigationAction,
+        didBecome download: WKDownload
+    ) {
+        download.delegate = self
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        navigationResponse: WKNavigationResponse,
+        didBecome download: WKDownload
+    ) {
+        download.delegate = self
+    }
+
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RaadTeacherDownloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent(AppStore.safeFilename(suggestedFilename))
+        try? FileManager.default.removeItem(at: url)
+        downloadDestinations[ObjectIdentifier(download)] = url
+        completionHandler(url)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        let key = ObjectIdentifier(download)
+        guard let url = downloadDestinations.removeValue(forKey: key) else { return }
+        store?.share(items: [url])
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        downloadDestinations.removeValue(forKey: ObjectIdentifier(download))
+        store?.showAlert(title: "تعذر التنزيل", message: error.localizedDescription)
+    }
+
+    // MARK: - Web UI
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            if url.scheme == "raadteacher" {
+                webView.load(navigationAction.request)
+            } else {
+                UIApplication.shared.open(url)
+            }
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        guard let presenter = AppStore.topViewController() else {
+            completionHandler()
+            return
+        }
+        let alert = UIAlertController(title: kind.title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "حسنًا", style: .default) { _ in completionHandler() })
+        presenter.present(alert, animated: true)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        guard let presenter = AppStore.topViewController() else {
+            completionHandler(false)
+            return
+        }
+        let alert = UIAlertController(title: kind.title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "إلغاء", style: .cancel) { _ in completionHandler(false) })
+        alert.addAction(UIAlertAction(title: "موافق", style: .default) { _ in completionHandler(true) })
+        presenter.present(alert, animated: true)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        guard let presenter = AppStore.topViewController() else {
+            completionHandler(nil)
+            return
+        }
+        let alert = UIAlertController(title: kind.title, message: prompt, preferredStyle: .alert)
+        alert.addTextField { field in field.text = defaultText }
+        alert.addAction(UIAlertAction(title: "إلغاء", style: .cancel) { _ in completionHandler(nil) })
+        alert.addAction(UIAlertAction(title: "موافق", style: .default) { _ in
+            completionHandler(alert.textFields?.first?.text)
+        })
+        presenter.present(alert, animated: true)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        guard let presenter = AppStore.topViewController() else {
+            completionHandler(nil)
+            return
+        }
+        openPanelCompletion = completionHandler
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = parameters.allowsMultipleSelection
+        picker.delegate = self
+        presenter.present(picker, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        openPanelCompletion?(urls)
+        openPanelCompletion = nil
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        openPanelCompletion?(nil)
+        openPanelCompletion = nil
+    }
+}
+
+enum BridgeScript {
+    static func make(program: String, snapshotJSON: String) -> String {
+        return """
+        (function() {
+          if (window.__raadTeacherBridgeInstalled) return;
+          window.__raadTeacherBridgeInstalled = true;
+          var program = "\(program)";
+          var snapshot = \(snapshotJSON);
+          function post(message) {
+            try { window.webkit.messageHandlers.raadBridge.postMessage(message); } catch (e) {}
+          }
+
+          function makeStorage(data, persistent) {
+            var target = {
+              get length() { return Object.keys(data).length; },
+              key: function(index) {
+                var keys = Object.keys(data);
+                return index >= 0 && index < keys.length ? keys[index] : null;
+              },
+              getItem: function(key) {
+                key = String(key);
+                return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null;
+              },
+              setItem: function(key, value) {
+                key = String(key); value = String(value);
+                data[key] = value;
+                if (persistent) post({type: "storage-set", key: key, value: value});
+              },
+              removeItem: function(key) {
+                key = String(key);
+                delete data[key];
+                if (persistent) post({type: "storage-remove", key: key});
+              },
+              clear: function() {
+                Object.keys(data).forEach(function(key) { delete data[key]; });
+                if (persistent) post({type: "storage-clear"});
+              }
+            };
+            return new Proxy(target, {
+              get: function(obj, prop) {
+                if (prop in obj) return obj[prop];
+                if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(data, prop)) return data[prop];
+                return undefined;
+              },
+              set: function(obj, prop, value) {
+                if (typeof prop === "string") {
+                  data[prop] = String(value);
+                  if (persistent) post({type: "storage-set", key: prop, value: String(value)});
+                  return true;
+                }
+                return false;
+              },
+              deleteProperty: function(obj, prop) {
+                if (typeof prop === "string") {
+                  delete data[prop];
+                  if (persistent) post({type: "storage-remove", key: prop});
+                }
+                return true;
+              },
+              has: function(obj, prop) { return prop in obj || prop in data; },
+              ownKeys: function() { return Object.keys(data); },
+              getOwnPropertyDescriptor: function(obj, prop) {
+                if (Object.prototype.hasOwnProperty.call(data, prop)) {
+                  return {enumerable: true, configurable: true, value: data[prop]};
+                }
+                return undefined;
+              }
+            });
+          }
+
+          try {
+            Object.defineProperty(window, "localStorage", {
+              value: makeStorage(snapshot, true), configurable: true
+            });
+          } catch (e) {}
+          try {
+            Object.defineProperty(window, "sessionStorage", {
+              value: makeStorage({}, false), configurable: true
+            });
+          } catch (e) {}
+
+          function bytesToBase64(buffer) {
+            var bytes = new Uint8Array(buffer);
+            var binary = "";
+            var chunk = 0x8000;
+            for (var i = 0; i < bytes.length; i += chunk) {
+              binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+            }
+            return btoa(binary);
+          }
+
+          async function filePayload(file) {
+            var buffer = await file.arrayBuffer();
+            return {
+              name: file.name || "RaadTeacher-file",
+              mime: file.type || "application/octet-stream",
+              base64: bytesToBase64(buffer)
+            };
+          }
+
+          async function shareBlob(blob, filename) {
+            var file = blob;
+            if (!(blob instanceof File)) {
+              file = new File([blob], filename || "RaadTeacher-file", {
+                type: blob.type || "application/octet-stream"
+              });
+            }
+            post({type: "share-files", files: [await filePayload(file)]});
+          }
+
+          try {
+            Object.defineProperty(navigator, "canShare", {
+              value: function(data) { return !!(data && (data.files || data.text || data.url)); },
+              configurable: true
+            });
+            Object.defineProperty(navigator, "share", {
+              value: async function(data) {
+                data = data || {};
+                if (data.files && data.files.length) {
+                  var files = [];
+                  for (var i = 0; i < data.files.length; i++) {
+                    files.push(await filePayload(data.files[i]));
+                  }
+                  post({type: "share-files", files: files});
+                } else {
+                  post({type: "share-text", title: data.title || "", text: data.text || "", url: data.url || ""});
+                }
+              },
+              configurable: true
+            });
+          } catch (e) {}
+
+          document.addEventListener("click", function(event) {
+            var anchor = event.target && event.target.closest ? event.target.closest("a") : null;
+            if (!anchor) return;
+            var href = anchor.href || "";
+            var isDownload = anchor.hasAttribute("download") ||
+              href.indexOf("blob:") === 0 || href.indexOf("data:") === 0;
+            if (!isDownload) return;
+            event.preventDefault();
+            event.stopPropagation();
+            var filename = anchor.getAttribute("download") || "RaadTeacher-file";
+            fetch(href).then(function(response) { return response.blob(); })
+              .then(function(blob) { return shareBlob(blob, filename); })
+              .catch(function() {
+                post({type: "share-text", text: href, url: href});
+              });
+          }, true);
+
+          window.print = function() { post({type: "print"}); };
+
+          var originalOpen = window.open;
+          window.open = function(url, target, features) {
+            if (!url) return null;
+            var text = String(url);
+            if (text.indexOf("blob:") === 0 || text.indexOf("data:") === 0) {
+              fetch(text).then(function(r) { return r.blob(); })
+                .then(function(blob) { return shareBlob(blob, "RaadTeacher-file"); })
+                .catch(function() {});
+              return null;
+            }
+            post({type: "open-external", url: text});
+            return null;
+          };
+
+          try {
+            var clipboard = {
+              writeText: async function(text) { post({type: "clipboard", text: String(text)}); },
+              readText: async function() { return ""; }
+            };
+            Object.defineProperty(navigator, "clipboard", {value: clipboard, configurable: true});
+          } catch (e) {}
+        })();
+        """
+    }
+}
