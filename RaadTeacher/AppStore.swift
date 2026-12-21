@@ -7,6 +7,17 @@ import WebKit
 final class AppStore: ObservableObject {
     @Published var shareItem: ShareItem?
     @Published var reloadToken = 0
+    /// True from tapping export until its share sheet finishes, so
+    /// import cannot run underneath and the exported file can never
+    /// be a stale pre-import snapshot presented after the import.
+    @Published var exportInFlight = false
+    /// Program currently on screen (nil on home); the other program's
+    /// web view is the one released under memory pressure.
+    var activeKind: ProgramKind?
+
+    /// Largest backup import will accept. Export warns above this
+    /// instead of silently producing a file that cannot be restored.
+    static let maxBackupBytes = 256 * 1024 * 1024
 
     private var snapshots: [String: [String: String]] = [:]
     private var webViews: [ProgramKind: WKWebView] = [:]
@@ -64,6 +75,41 @@ final class AppStore: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.flushPersist() }
         }
+        // Both programs stay alive for instant switching, but under
+        // memory pressure the hidden one is released instead of
+        // risking the whole app. Its data is in the native snapshot,
+        // so it rebuilds fresh when opened again; only transient
+        // in-page state (scroll, an ungenerated draft) is lost, which
+        // a jetsam kill would lose anyway along with the visible one.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.releaseInactiveWebViews() }
+        }
+    }
+
+    private func releaseInactiveWebViews() {
+        guard let activeKind, webViews.count > 1 else { return }
+        flushPersist()
+        for kind in ProgramKind.allCases where kind != activeKind {
+            teardownWebView(kind: kind)
+        }
+        // No reloadToken bump: that would also rebuild the visible
+        // program and lose its in-page state for no reason. The
+        // released program is recreated by webView(for:) on open.
+    }
+
+    private func teardownWebView(kind: ProgramKind) {
+        if let dead = webViews.removeValue(forKey: kind) {
+            dead.stopLoading()
+            dead.configuration.userContentController
+                .removeScriptMessageHandler(forName: "raadBridge")
+            dead.navigationDelegate = nil
+            dead.uiDelegate = nil
+        }
+        coordinators.removeValue(forKey: kind)
     }
 
     func webView(for kind: ProgramKind) -> WKWebView {
@@ -158,22 +204,83 @@ final class AppStore: ObservableObject {
     /// so no grades typed since it was created are rolled back.
     func recoverWebView(kind: ProgramKind) {
         flushPersist()
-        if let dead = webViews.removeValue(forKey: kind) {
-            dead.stopLoading()
-            dead.configuration.userContentController
-                .removeScriptMessageHandler(forName: "raadBridge")
-            dead.navigationDelegate = nil
-            dead.uiDelegate = nil
-        }
-        coordinators.removeValue(forKey: kind)
+        teardownWebView(kind: kind)
         reloadToken += 1
     }
 
-    func share(items: [Any]) {
-        shareItem = ShareItem(items: items)
+    /// Presents the share sheet, or refuses if one is already up (or
+    /// an alert / file picker is): replacing shareItem under a
+    /// presented sheet loses the first share silently. The
+    /// completion always runs exactly once — completed, aborted by
+    /// the user, or refused/failed — so callers waiting on it (the
+    /// navigator.share promise, the export busy flag) never hang.
+    func share(items: [Any], onComplete: ((Bool, Bool) -> Void)? = nil) {
+        share(items: items, box: ShareCompletionBox(handler: onComplete), retried: false)
     }
 
-    func shareFile(data: Data, filename: String) {
+    private func share(items: [Any], box: ShareCompletionBox, retried: Bool) {
+        let presenter = Self.topViewController()
+        guard shareItem == nil,
+              !(presenter is UIAlertController),
+              !(presenter is UIDocumentPickerViewController) else {
+            // A share requested from an alert's own button (oversize
+            // export) or right after a JS alert closes arrives while
+            // that alert is still dismissing; retry once after it is
+            // gone instead of refusing a legitimate share.
+            if !retried, let presenter, presenter.isBeingDismissed {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    guard let self else {
+                        box.call(completed: false, aborted: false)
+                        return
+                    }
+                    self.share(items: items, box: box, retried: true)
+                }
+            } else {
+                box.call(completed: false, aborted: false)
+            }
+            return
+        }
+        shareItem = ShareItem(items: items, completion: box)
+        // Backstop: if the sheet's completion somehow never arrives,
+        // settle waiters instead of leaving them (and the export
+        // buttons) stuck until relaunch. The sheet itself is left
+        // alone; a late real completion is ignored by the box.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 900) {
+            box.call(completed: false, aborted: true)
+        }
+        pruneTemporaryShares()
+    }
+
+    /// Share/download copies (which can contain grades) accumulate
+    /// within a session too, not only across launches. Anything over
+    /// an hour old cannot still be in use: a share sheet is modal.
+    private func pruneTemporaryShares() {
+        let cutoff = Date().addingTimeInterval(-3600)
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            for folder in ["RaadTeacherShares", "RaadTeacherDownloads"] {
+                let directory = fm.temporaryDirectory
+                    .appendingPathComponent(folder, isDirectory: true)
+                guard let entries = try? fm.contentsOfDirectory(
+                    at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
+                ) else { continue }
+                for entry in entries {
+                    let modified = (try? entry.resourceValues(
+                        forKeys: [.contentModificationDateKey]
+                    ))?.contentModificationDate
+                    if let modified, modified < cutoff {
+                        try? fm.removeItem(at: entry)
+                    }
+                }
+            }
+        }
+    }
+
+    func shareFile(
+        data: Data,
+        filename: String,
+        onComplete: ((Bool, Bool) -> Void)? = nil
+    ) {
         let safeName = Self.safeFilename(filename)
         // Unique folder per share so same-named files never overwrite
         // each other while a share sheet is open.
@@ -184,13 +291,16 @@ final class AppStore: ObservableObject {
         let url = directory.appendingPathComponent(safeName)
         do {
             try data.write(to: url, options: .atomic)
-            share(items: [url])
+            share(items: [url], onComplete: onComplete)
         } catch {
             showAlert(title: "تعذرت المشاركة", message: error.localizedDescription)
+            onComplete?(false, false)
         }
     }
 
     func exportBackup() {
+        guard !exportInFlight else { return }
+        exportInFlight = true
         // Serialize off the main thread: the generator section can
         // hold uploaded files, and pretty-printing it must not
         // freeze the home screen.
@@ -205,11 +315,18 @@ final class AppStore: ObservableObject {
                         let formatter = DateFormatter()
                         formatter.locale = Locale(identifier: "en_US_POSIX")
                         formatter.dateFormat = "yyyy-MM-dd-HHmm"
-                        self.shareFile(
-                            data: data,
-                            filename: "RaadTeacher-backup-\(formatter.string(from: Date())).json"
-                        )
+                        let filename = "RaadTeacher-backup-\(formatter.string(from: Date())).json"
+                        if data.count > Self.maxBackupBytes {
+                            // Never hand over a backup import would
+                            // refuse without saying so first.
+                            self.confirmOversizeExport(data: data, filename: filename)
+                        } else {
+                            self.shareFile(data: data, filename: filename) { [weak self] _, _ in
+                                self?.exportInFlight = false
+                            }
+                        }
                     case .failure(let error):
+                        self.exportInFlight = false
                         self.showAlert(title: "تعذر التصدير", message: error.localizedDescription)
                     }
                 }
@@ -217,7 +334,40 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func confirmOversizeExport(data: Data, filename: String) {
+        guard let presenter = Self.topViewController(),
+              !(presenter is UIAlertController) else {
+            exportInFlight = false
+            return
+        }
+        let alert = UIAlertController(
+            title: "نسخة كبيرة جدًا",
+            message: "حجم النسخة أكبر من حد الاستيراد في التطبيق، فقد لا يمكن استعادتها منه. قلّل الملفات المرفوعة في مولّد الأسئلة ثم صدّر من جديد، أو شاركها رغم ذلك لحفظها خارج التطبيق.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "إلغاء", style: .cancel) { [weak self] _ in
+            self?.exportInFlight = false
+        })
+        alert.addAction(UIAlertAction(title: "مشاركة رغم ذلك", style: .default) { [weak self] _ in
+            guard let self else { return }
+            self.shareFile(data: data, filename: filename) { [weak self] _, _ in
+                self?.exportInFlight = false
+            }
+        })
+        presenter.present(alert, animated: true)
+    }
+
     func importBackup(from url: URL) throws {
+        // An export in flight holds a pre-import snapshot; letting
+        // both run could present that stale file as the backup
+        // after the import replaced the data.
+        guard !exportInFlight else {
+            throw NSError(
+                domain: "RaadTeacher",
+                code: 5,
+                userInfo: [NSLocalizedDescriptionKey: "انتظر انتهاء تصدير النسخة الحالية ثم استورد."]
+            )
+        }
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
@@ -226,7 +376,7 @@ final class AppStore: ObservableObject {
         // of loading them whole into memory.
         let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
             ?? (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue
-        if let size = fileSize, size > 64 * 1024 * 1024 {
+        if let size = fileSize, size > Self.maxBackupBytes {
             throw NSError(
                 domain: "RaadTeacher",
                 code: 4,
@@ -234,9 +384,10 @@ final class AppStore: ObservableObject {
             )
         }
         let data = try Data(contentsOf: url)
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard data.count <= Self.maxBackupBytes,
+              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["app"] as? String == "RaadTeacher",
-              ((object["version"] as? NSNumber)?.intValue ?? 1) == 1,
+              (object["version"] as? NSNumber)?.doubleValue == 1,
               let programs = object["programs"] as? [String: Any] else {
             throw NSError(
                 domain: "RaadTeacher",
@@ -283,15 +434,9 @@ final class AppStore: ObservableObject {
         snapshots = imported
         flushPersist()
         writeDocumentsBackup()
-        for webView in webViews.values {
-            webView.stopLoading()
-            webView.configuration.userContentController
-                .removeScriptMessageHandler(forName: "raadBridge")
-            webView.navigationDelegate = nil
-            webView.uiDelegate = nil
+        for kind in ProgramKind.allCases {
+            teardownWebView(kind: kind)
         }
-        webViews.removeAll()
-        coordinators.removeAll()
         reloadToken += 1
     }
 
@@ -358,7 +503,29 @@ final class AppStore: ObservableObject {
         let url = documents.appendingPathComponent(
             "RaadTeacher-pre-import-\(formatter.string(from: Date())).json"
         )
-        try? data.write(to: url, options: .atomic)
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            return
+        }
+        // Keep only the newest few: every import otherwise leaves a
+        // full copy of both programs in Documents forever.
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: documents, includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return }
+        let preImports = entries
+            .filter { $0.lastPathComponent.hasPrefix("RaadTeacher-pre-import-") }
+            .sorted {
+                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? .distantPast
+                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? .distantPast
+                return a > b
+            }
+        for stale in preImports.dropFirst(3) {
+            try? fm.removeItem(at: stale)
+        }
     }
 
     private var supportDirectory: URL {

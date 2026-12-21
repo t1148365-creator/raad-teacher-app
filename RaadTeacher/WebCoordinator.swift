@@ -71,13 +71,30 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         case "share-files":
             shareFiles(from: body)
         case "share-text":
+            let shareId = (body["shareId"] as? NSNumber)?.intValue
             var items: [Any] = []
             if let text = body["text"] as? String, !text.isEmpty { items.append(text) }
             if let urlText = body["url"] as? String, let url = URL(string: urlText),
                let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) {
                 items.append(url)
             }
-            if !items.isEmpty { store?.share(items: items) }
+            if items.isEmpty {
+                reportShareResult(id: shareId, completed: false, aborted: false)
+            } else if let store {
+                store.share(items: items) { [weak self] completed, aborted in
+                    self?.reportShareResult(id: shareId, completed: completed, aborted: aborted)
+                }
+            } else {
+                reportShareResult(id: shareId, completed: false, aborted: false)
+            }
+        case "share-error":
+            // Fixed messages only; the page does not get to put
+            // arbitrary text in a native alert.
+            if body["reason"] as? String == "too-large" {
+                store?.showAlert(title: "تعذرت المشاركة", message: "الملف كبير جدًا للمشاركة من هنا.")
+            } else {
+                store?.showAlert(title: "تعذرت المشاركة", message: "لم يتم تجهيز الملف للمشاركة.")
+            }
         case "clipboard":
             if let text = body["text"] as? String {
                 UIPasteboard.general.string = text
@@ -99,20 +116,50 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         }
     }
 
+    /// Settles the page's navigator.share promise for this share.
+    private func reportShareResult(id: Int?, completed: Bool, aborted: Bool) {
+        guard let id, let webView else { return }
+        webView.evaluateJavaScript(
+            "window.__raadShareResult && window.__raadShareResult(\(id), \(completed), \(aborted))"
+        )
+    }
+
     private func shareFiles(from body: [String: Any]) {
-        guard let files = body["files"] as? [[String: Any]], !files.isEmpty else { return }
+        let shareId = (body["shareId"] as? NSNumber)?.intValue
+        let onComplete: (Bool, Bool) -> Void = { [weak self] completed, aborted in
+            self?.reportShareResult(id: shareId, completed: completed, aborted: aborted)
+            if shareId == nil, !completed, !aborted {
+                // No promise waiting (download-anchor path): the
+                // user tapped and must know nothing was shared.
+                // Delayed: the share sheet may still be dismissing.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    self?.store?.showAlert(
+                        title: "تعذرت المشاركة",
+                        message: "أغلق أي قائمة مفتوحة ثم أعد المحاولة."
+                    )
+                }
+            }
+        }
+        guard let files = body["files"] as? [[String: Any]], !files.isEmpty else {
+            onComplete(false, false)
+            return
+        }
         // The programs share one small PDF/JSON at a time. Refuse
         // absurd payloads instead of decoding them into memory whole.
         let totalBase64 = files.reduce(0) { $0 + (($1["base64"] as? String)?.count ?? 0) }
         guard files.count <= 20, totalBase64 <= 96 * 1024 * 1024 else {
-            store?.showAlert(title: "تعذرت المشاركة", message: "الملف كبير جدًا للمشاركة من هنا.")
+            if shareId == nil {
+                store?.showAlert(title: "تعذرت المشاركة", message: "الملف كبير جدًا للمشاركة من هنا.")
+            }
+            reportShareResult(id: shareId, completed: false, aborted: false)
             return
         }
         if files.count == 1,
            let name = files[0]["name"] as? String,
            let base64 = files[0]["base64"] as? String,
            let data = Data(base64Encoded: base64) {
-            store?.shareFile(data: data, filename: name)
+            guard let store else { onComplete(false, false); return }
+            store.shareFile(data: data, filename: name, onComplete: onComplete)
             return
         }
 
@@ -138,12 +185,15 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
                 urls.append(url)
             }
         }
-        if !urls.isEmpty {
-            store?.share(items: urls)
+        if !urls.isEmpty, let store {
+            store.share(items: urls, onComplete: onComplete)
         } else {
             // Never fail silently: the user tapped share and must
             // know nothing was shared.
-            store?.showAlert(title: "تعذرت المشاركة", message: "لم يتم تجهيز الملف للمشاركة.")
+            if shareId == nil {
+                store?.showAlert(title: "تعذرت المشاركة", message: "لم يتم تجهيز الملف للمشاركة.")
+            }
+            reportShareResult(id: shareId, completed: false, aborted: false)
         }
     }
 
@@ -381,7 +431,16 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     func downloadDidFinish(_ download: WKDownload) {
         let key = ObjectIdentifier(download)
         guard let url = downloadDestinations.removeValue(forKey: key) else { return }
-        store?.share(items: [url])
+        store?.share(items: [url]) { [weak self] completed, aborted in
+            if !completed, !aborted {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    self?.store?.showAlert(
+                        title: "تعذرت المشاركة",
+                        message: "أغلق أي قائمة مفتوحة ثم أعد المحاولة."
+                    )
+                }
+            }
+        }
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
@@ -509,6 +568,36 @@ enum BridgeScript {
           }
 
           function makeStorage(data, persistent) {
+            // Bound persistent storage so a backup of both programs
+            // stays restorable and snapshot serialization stays
+            // survivable. Over the cap setItem throws
+            // QuotaExceededError exactly like real localStorage;
+            // both programs already catch that (the generator even
+            // retries with uploaded files stripped). Shrinking an
+            // already-oversize store is always allowed.
+            var total = 0;
+            Object.keys(data).forEach(function(k) { total += k.length + data[k].length; });
+            var LIMIT = 100000000;
+            function setValue(key, value) {
+              var old = Object.prototype.hasOwnProperty.call(data, key)
+                ? key.length + data[key].length : 0;
+              var next = total - old + key.length + value.length;
+              if (persistent && next > LIMIT && next > total) {
+                var err = new Error("Storage quota exceeded");
+                err.name = "QuotaExceededError";
+                throw err;
+              }
+              data[key] = value;
+              total = next;
+              if (persistent) post({type: "storage-set", key: key, value: value});
+            }
+            function removeValue(key) {
+              if (Object.prototype.hasOwnProperty.call(data, key)) {
+                total -= key.length + data[key].length;
+                delete data[key];
+              }
+              if (persistent) post({type: "storage-remove", key: key});
+            }
             var target = {
               get length() { return Object.keys(data).length; },
               key: function(index) {
@@ -520,17 +609,14 @@ enum BridgeScript {
                 return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null;
               },
               setItem: function(key, value) {
-                key = String(key); value = String(value);
-                data[key] = value;
-                if (persistent) post({type: "storage-set", key: key, value: value});
+                setValue(String(key), String(value));
               },
               removeItem: function(key) {
-                key = String(key);
-                delete data[key];
-                if (persistent) post({type: "storage-remove", key: key});
+                removeValue(String(key));
               },
               clear: function() {
                 Object.keys(data).forEach(function(key) { delete data[key]; });
+                total = 0;
                 if (persistent) post({type: "storage-clear"});
               }
             };
@@ -542,16 +628,14 @@ enum BridgeScript {
               },
               set: function(obj, prop, value) {
                 if (typeof prop === "string") {
-                  data[prop] = String(value);
-                  if (persistent) post({type: "storage-set", key: prop, value: String(value)});
+                  setValue(prop, String(value));
                   return true;
                 }
                 return false;
               },
               deleteProperty: function(obj, prop) {
                 if (typeof prop === "string") {
-                  delete data[prop];
-                  if (persistent) post({type: "storage-remove", key: prop});
+                  removeValue(prop);
                 }
                 return true;
               },
@@ -596,7 +680,12 @@ enum BridgeScript {
             };
           }
 
+          var MAX_SHARE_BYTES = 64 * 1024 * 1024;
           async function shareBlob(blob, filename) {
+            if (blob.size > MAX_SHARE_BYTES) {
+              post({type: "share-error", reason: "too-large"});
+              return;
+            }
             var file = blob;
             if (!(blob instanceof File)) {
               file = new File([blob], filename || "RaadTeacher-file", {
@@ -611,18 +700,64 @@ enum BridgeScript {
               value: function(data) { return !!(data && (data.files || data.text || data.url)); },
               configurable: true
             });
+            // The promise settles only when the native share sheet
+            // actually finishes: resolve on completion, AbortError
+            // on user cancel (Sijilli toasts "تمت مشاركة" on resolve
+            // and "ألغيت المشاركة" on AbortError, so resolving
+            // early would lie). Native guarantees a result; the
+            // timeout is only a backstop so it can never hang.
+            var shareSeq = 0;
+            var pendingShares = {};
+            window.__raadShareResult = function(id, completed, aborted) {
+              var pending = pendingShares[id];
+              if (!pending) return;
+              delete pendingShares[id];
+              if (completed) {
+                pending.resolve();
+              } else if (aborted) {
+                var err = new Error("Share canceled");
+                err.name = "AbortError";
+                pending.reject(err);
+              } else {
+                pending.reject(new Error("Share failed"));
+              }
+            };
             Object.defineProperty(navigator, "share", {
               value: async function(data) {
                 data = data || {};
+                var message;
                 if (data.files && data.files.length) {
-                  var files = [];
+                  var totalBytes = 0;
                   for (var i = 0; i < data.files.length; i++) {
-                    files.push(await filePayload(data.files[i]));
+                    totalBytes += data.files[i].size || 0;
                   }
-                  post({type: "share-files", files: files});
+                  if (totalBytes > MAX_SHARE_BYTES) {
+                    throw new Error("File too large to share");
+                  }
+                  var files = [];
+                  for (var j = 0; j < data.files.length; j++) {
+                    files.push(await filePayload(data.files[j]));
+                  }
+                  message = {type: "share-files", files: files};
+                } else if (data.text || data.url) {
+                  message = {type: "share-text", title: data.title || "", text: data.text || "", url: data.url || ""};
                 } else {
-                  post({type: "share-text", title: data.title || "", text: data.text || "", url: data.url || ""});
+                  throw new TypeError("Nothing to share");
                 }
+                var id = ++shareSeq;
+                message.shareId = id;
+                return new Promise(function(resolve, reject) {
+                  pendingShares[id] = {resolve: resolve, reject: reject};
+                  post(message);
+                  setTimeout(function() {
+                    if (pendingShares[id]) {
+                      delete pendingShares[id];
+                      var err = new Error("Share canceled");
+                      err.name = "AbortError";
+                      reject(err);
+                    }
+                  }, 20 * 60 * 1000);
+                });
               },
               configurable: true
             });
@@ -646,7 +781,11 @@ enum BridgeScript {
             fetch(href).then(function(response) { return response.blob(); })
               .then(function(blob) { return shareBlob(blob, filename); })
               .catch(function() {
-                post({type: "share-text", text: href, url: href});
+                if (href.indexOf("blob:") === 0 || href.indexOf("data:") === 0) {
+                  post({type: "share-error", reason: "failed"});
+                } else {
+                  post({type: "share-text", text: href, url: href});
+                }
               });
           }, true);
 
@@ -659,7 +798,7 @@ enum BridgeScript {
             if (text.indexOf("blob:") === 0 || text.indexOf("data:") === 0) {
               fetch(text).then(function(r) { return r.blob(); })
                 .then(function(blob) { return shareBlob(blob, "RaadTeacher-file"); })
-                .catch(function() {});
+                .catch(function() { post({type: "share-error", reason: "failed"}); });
               return null;
             }
             post({type: "open-external", url: text});
@@ -669,7 +808,11 @@ enum BridgeScript {
           try {
             var clipboard = {
               writeText: async function(text) { post({type: "clipboard", text: String(text)}); },
-              readText: async function() { return ""; }
+              readText: async function() {
+                var err = new Error("Clipboard read is not available");
+                err.name = "NotAllowedError";
+                throw err;
+              }
             };
             Object.defineProperty(navigator, "clipboard", {value: clipboard, configurable: true});
           } catch (e) {}

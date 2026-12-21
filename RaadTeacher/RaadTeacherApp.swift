@@ -54,13 +54,45 @@ enum ProgramKind: String, CaseIterable, Identifiable {
 struct ShareItem: Identifiable {
     let id = UUID()
     let items: [Any]
+    let completion: ShareCompletionBox
+}
+
+/// Settles a share exactly once: the sheet finishing, a refusal, or
+/// the watchdog, whichever comes first. Arguments are
+/// (completed, abortedByUser).
+final class ShareCompletionBox {
+    private var done = false
+    private let handler: ((Bool, Bool) -> Void)?
+
+    init(handler: ((Bool, Bool) -> Void)?) {
+        self.handler = handler
+    }
+
+    func call(completed: Bool, aborted: Bool) {
+        guard !done else { return }
+        done = true
+        handler?(completed, aborted)
+    }
 }
 
 struct ActivityView: UIViewControllerRepresentable {
-    let items: [Any]
+    let item: ShareItem
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let controller = UIActivityViewController(
+            activityItems: item.items,
+            applicationActivities: nil
+        )
+        let box = item.completion
+        controller.completionWithItemsHandler = { _, completed, _, error in
+            DispatchQueue.main.async {
+                box.call(
+                    completed: completed && error == nil,
+                    aborted: !completed && error == nil
+                )
+            }
+        }
+        return controller
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
@@ -88,7 +120,7 @@ struct ContentView: View {
                         Text(selected.title)
                             .font(.headline)
                         Spacer()
-                        Text("1.0.4")
+                        Text("1.0.5")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -103,8 +135,11 @@ struct ContentView: View {
                 home
             }
         }
+        .onChange(of: selected) { _, newValue in
+            store.activeKind = newValue
+        }
         .sheet(item: $store.shareItem) { item in
-            ActivityView(items: item.items)
+            ActivityView(item: item)
         }
         .fileImporter(
             isPresented: $importingBackup,
@@ -121,7 +156,11 @@ struct ContentView: View {
                     message = "تعذر استيراد النسخة الاحتياطية: \(error.localizedDescription)"
                 }
             case .failure(let error):
-                message = "تعذر اختيار الملف: \(error.localizedDescription)"
+                let nsError = error as NSError
+                if !(nsError.domain == NSCocoaErrorDomain
+                     && nsError.code == NSUserCancelledError) {
+                    message = "تعذر اختيار الملف: \(error.localizedDescription)"
+                }
             }
         }
         .alert("RaadTeacher", isPresented: Binding(
@@ -146,7 +185,7 @@ struct ContentView: View {
                             .font(.largeTitle.bold())
                         Text("اختر البرنامج الذي تريد الدخول إليه")
                             .foregroundStyle(.secondary)
-                        Text("الإصدار 1.0.4")
+                        Text("الإصدار 1.0.5")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -200,6 +239,7 @@ struct ContentView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
+                            .disabled(store.exportInFlight)
 
                             Button {
                                 importingBackup = true
@@ -208,6 +248,7 @@ struct ContentView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.bordered)
+                            .disabled(store.exportInFlight)
                         }
                     }
                     .padding(18)
