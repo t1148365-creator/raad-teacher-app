@@ -55,6 +55,9 @@ struct ShareItem: Identifiable {
     let id = UUID()
     let items: [Any]
     let completion: ShareCompletionBox
+    /// Removes this share's temporary folder; run only when the
+    /// sheet really finishes, never from the watchdog.
+    var cleanup: (() -> Void)? = nil
 }
 
 /// Settles a share exactly once: the sheet finishing, a refusal, or
@@ -84,12 +87,14 @@ struct ActivityView: UIViewControllerRepresentable {
             applicationActivities: nil
         )
         let box = item.completion
+        let cleanup = item.cleanup
         controller.completionWithItemsHandler = { _, completed, _, error in
             DispatchQueue.main.async {
                 box.call(
                     completed: completed && error == nil,
                     aborted: !completed && error == nil
                 )
+                cleanup?()
             }
         }
         return controller
@@ -120,7 +125,7 @@ struct ContentView: View {
                         Text(selected.title)
                             .font(.headline)
                         Spacer()
-                        Text("1.0.5")
+                        Text("1.0.6")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -185,7 +190,7 @@ struct ContentView: View {
                             .font(.largeTitle.bold())
                         Text("اختر البرنامج الذي تريد الدخول إليه")
                             .foregroundStyle(.secondary)
-                        Text("الإصدار 1.0.5")
+                        Text("الإصدار 1.0.6")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
