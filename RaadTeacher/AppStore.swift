@@ -24,14 +24,15 @@ final class AppStore: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.flushPersist() }
+            // Synchronous: a Task might not run before termination.
+            MainActor.assumeIsolated { self?.flushPersist() }
         }
         NotificationCenter.default.addObserver(
             forName: UIApplication.willTerminateNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.flushPersist() }
+            MainActor.assumeIsolated { self?.flushPersist() }
         }
     }
 
@@ -129,8 +130,11 @@ final class AppStore: ObservableObject {
 
     func shareFile(data: Data, filename: String) {
         let safeName = Self.safeFilename(filename)
+        // Unique folder per share so same-named files never overwrite
+        // each other while a share sheet is open.
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("RaadTeacherShares", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent(safeName)
         do {
@@ -145,6 +149,7 @@ final class AppStore: ObservableObject {
         do {
             let data = try combinedBackupData()
             let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = "yyyy-MM-dd-HHmm"
             shareFile(data: data, filename: "RaadTeacher-backup-\(formatter.string(from: Date())).json")
         } catch {
@@ -168,20 +173,43 @@ final class AppStore: ObservableObject {
             )
         }
 
+        // A real export always contains both programs with string
+        // values. Anything else is rejected whole, so a partial or
+        // hand-edited file can never silently wipe one program.
         var imported: [String: [String: String]] = [:]
         for kind in ProgramKind.allCases {
-            let raw = programs[kind.rawValue] as? [String: Any] ?? [:]
+            guard let raw = programs[kind.rawValue] as? [String: Any] else {
+                throw NSError(
+                    domain: "RaadTeacher",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "النسخة الاحتياطية ناقصة: قسم \(kind.title) غير موجود."]
+                )
+            }
             var values: [String: String] = [:]
             for (key, value) in raw {
-                if let text = value as? String {
-                    values[key] = text
+                guard let text = value as? String else {
+                    throw NSError(
+                        domain: "RaadTeacher",
+                        code: 3,
+                        userInfo: [NSLocalizedDescriptionKey: "النسخة الاحتياطية تالفة: قيمة غير نصية في قسم \(kind.title)."]
+                    )
                 }
+                values[key] = text
             }
             imported[kind.rawValue] = values
         }
+        // Keep the pre-import state recoverable: importing the wrong
+        // file must not be irreversible.
+        preservePreImportState()
         snapshots = imported
         flushPersist()
         writeDocumentsBackup()
+        for webView in webViews.values {
+            webView.configuration.userContentController
+                .removeScriptMessageHandler(forName: "raadBridge")
+            webView.navigationDelegate = nil
+            webView.uiDelegate = nil
+        }
         webViews.removeAll()
         coordinators.removeAll()
         reloadToken += 1
@@ -207,8 +235,34 @@ final class AppStore: ObservableObject {
     static func safeFilename(_ name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let invalid = CharacterSet(charactersIn: "/\\?%*|\"<>:")
-        let cleaned = trimmed.components(separatedBy: invalid).joined(separator: "-")
-        return cleaned.isEmpty ? "RaadTeacher-file" : cleaned
+        var cleaned = trimmed.components(separatedBy: invalid).joined(separator: "-")
+        // "." and ".." would point at a directory, not a file.
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        if cleaned.isEmpty { return "RaadTeacher-file" }
+        // Stay well under the 255-byte filename limit, keeping the
+        // extension so the share sheet still knows the file type.
+        if cleaned.utf8.count > 180 {
+            let ext = (cleaned as NSString).pathExtension
+            let base = (cleaned as NSString).deletingPathExtension
+            let keep = ext.isEmpty ? 180 : max(1, 179 - ext.utf8.count)
+            cleaned = String(base.prefix(keep)) + (ext.isEmpty ? "" : ".\(ext)")
+        }
+        return cleaned
+    }
+
+    private func preservePreImportState() {
+        guard !snapshots.isEmpty,
+              let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+              let data = try? combinedBackupData() else {
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        let url = documents.appendingPathComponent(
+            "RaadTeacher-pre-import-\(formatter.string(from: Date())).json"
+        )
+        try? data.write(to: url, options: .atomic)
     }
 
     private var supportDirectory: URL {
@@ -273,9 +327,14 @@ final class AppStore: ObservableObject {
 
     private func quarantineCorruptFile(at url: URL) {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-        let name = "\(url.lastPathComponent)-corrupt-\(formatter.string(from: Date())).json"
-        let destination = supportDirectory.appendingPathComponent(name)
+        var name = "\(url.lastPathComponent)-corrupt-\(formatter.string(from: Date())).json"
+        var destination = supportDirectory.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            name = "\(url.lastPathComponent)-corrupt-\(formatter.string(from: Date()))-\(UUID().uuidString.prefix(8)).json"
+            destination = supportDirectory.appendingPathComponent(name)
+        }
         try? FileManager.default.moveItem(at: url, to: destination)
     }
 
