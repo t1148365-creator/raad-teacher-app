@@ -12,9 +12,27 @@ final class AppStore: ObservableObject {
     private var webViews: [ProgramKind: WKWebView] = [:]
     private var coordinators: [ProgramKind: WebCoordinator] = [:]
     private var backupWorkItem: DispatchWorkItem?
+    private var persistWorkItem: DispatchWorkItem?
+    private let persistQueue = DispatchQueue(label: "com.raad.teacher.persist", qos: .utility)
 
     init() {
         loadSnapshots()
+        // Flush any debounced write before the app leaves the foreground,
+        // so the last grades typed are never lost on close.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.flushPersist() }
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.flushPersist() }
+        }
     }
 
     func webView(for kind: ProgramKind) -> WKWebView {
@@ -46,7 +64,9 @@ final class AppStore: ObservableObject {
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
         webView.allowsBackForwardNavigationGestures = false
+        #if DEBUG
         webView.isInspectable = true
+        #endif
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         coordinator.webView = webView
         webViews[kind] = webView
@@ -86,6 +106,21 @@ final class AppStore: ObservableObject {
         snapshots[program] = [:]
         persistSnapshots()
         scheduleDocumentsBackup()
+    }
+
+    /// iOS killed the web content process (white screen). Drop the dead
+    /// web view and let SwiftUI rebuild it with a fresh storage snapshot,
+    /// so no grades typed since it was created are rolled back.
+    func recoverWebView(kind: ProgramKind) {
+        flushPersist()
+        if let dead = webViews.removeValue(forKey: kind) {
+            dead.configuration.userContentController
+                .removeScriptMessageHandler(forName: "raadBridge")
+            dead.navigationDelegate = nil
+            dead.uiDelegate = nil
+        }
+        coordinators.removeValue(forKey: kind)
+        reloadToken += 1
     }
 
     func share(items: [Any]) {
@@ -145,7 +180,7 @@ final class AppStore: ObservableObject {
             imported[kind.rawValue] = values
         }
         snapshots = imported
-        persistSnapshots()
+        flushPersist()
         writeDocumentsBackup()
         webViews.removeAll()
         coordinators.removeAll()
@@ -187,25 +222,109 @@ final class AppStore: ObservableObject {
         supportDirectory.appendingPathComponent("web-storage.json")
     }
 
-    private func loadSnapshots() {
-        guard let data = try? Data(contentsOf: snapshotsURL),
+    private var snapshotsBackupURL: URL {
+        supportDirectory.appendingPathComponent("web-storage.json.bak")
+    }
+
+    /// Parses a storage file. Returns nil only when the file is missing or
+    /// corrupt; a valid empty object is a real (cleared) state, not damage.
+    nonisolated private static func parseSnapshots(at url: URL) -> [String: [String: String]]? {
+        guard let data = try? Data(contentsOf: url),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            snapshots = [:]
-            return
+            return nil
         }
         var loaded: [String: [String: String]] = [:]
         for (program, raw) in object {
             guard let values = raw as? [String: Any] else { continue }
             loaded[program] = values.compactMapValues { $0 as? String }
         }
-        snapshots = loaded
+        return loaded
     }
 
+    private func loadSnapshots() {
+        let fm = FileManager.default
+        if let loaded = Self.parseSnapshots(at: snapshotsURL) {
+            snapshots = loaded
+            // Make sure a .bak exists from the first launch after upgrade.
+            if !fm.fileExists(atPath: snapshotsBackupURL.path) {
+                persistSnapshots()
+            }
+            return
+        }
+        // Main file missing or corrupt: recover from the last good copy.
+        if let recovered = Self.parseSnapshots(at: snapshotsBackupURL) {
+            snapshots = recovered
+            if fm.fileExists(atPath: snapshotsURL.path) {
+                quarantineCorruptFile(at: snapshotsURL)
+            }
+            persistSnapshots() // restore the main file from the backup
+            return
+        }
+        // Both unreadable. Preserve whatever is there under a dated name
+        // instead of silently overwriting it with an empty state.
+        if fm.fileExists(atPath: snapshotsURL.path) {
+            quarantineCorruptFile(at: snapshotsURL)
+        }
+        if fm.fileExists(atPath: snapshotsBackupURL.path) {
+            quarantineCorruptFile(at: snapshotsBackupURL)
+        }
+        snapshots = [:]
+    }
+
+    private func quarantineCorruptFile(at url: URL) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        let name = "\(url.lastPathComponent)-corrupt-\(formatter.string(from: Date())).json"
+        let destination = supportDirectory.appendingPathComponent(name)
+        try? FileManager.default.moveItem(at: url, to: destination)
+    }
+
+    /// Debounced write on a background queue: typing grades no longer
+    /// rewrites the whole file on the main thread with every keystroke.
     private func persistSnapshots() {
         guard let data = try? JSONSerialization.data(withJSONObject: snapshots, options: [.sortedKeys]) else {
             return
         }
-        try? data.write(to: snapshotsURL, options: .atomic)
+        let main = snapshotsURL
+        let backup = snapshotsBackupURL
+        persistWorkItem?.cancel()
+        let work = DispatchWorkItem {
+            Self.writeSnapshots(data, to: main, backup: backup)
+        }
+        persistWorkItem = work
+        persistQueue.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    /// Synchronous write of the latest state; called when the app leaves
+    /// the foreground, on import, and before web-view recovery.
+    func flushPersist() {
+        persistWorkItem?.cancel()
+        persistWorkItem = nil
+        guard let data = try? JSONSerialization.data(withJSONObject: snapshots, options: [.sortedKeys]) else {
+            return
+        }
+        let main = snapshotsURL
+        let backup = snapshotsBackupURL
+        persistQueue.sync {
+            Self.writeSnapshots(data, to: main, backup: backup)
+        }
+    }
+
+    nonisolated private static func writeSnapshots(_ data: Data, to main: URL, backup: URL) {
+        // Keep the previous good file as .bak before replacing it; never
+        // copy a corrupt main over a good backup.
+        if parseSnapshots(at: main) != nil,
+           let current = try? Data(contentsOf: main) {
+            try? current.write(to: backup, options: .atomic)
+        }
+        do {
+            try data.write(to: main, options: .atomic)
+            // Backup now mirrors the newest good state, so recovery
+            // after corruption loses nothing.
+            try? data.write(to: backup, options: .atomic)
+        } catch {
+            // Main write failed; .bak still holds the previous good state.
+        }
     }
 
     private func combinedBackupData() throws -> Data {
