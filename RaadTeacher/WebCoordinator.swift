@@ -10,6 +10,9 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
 
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var hasCommittedLocalPage = false
+    /// Hidden view rendering a subframe document (student summary)
+    /// for printing; retained until the print sheet finishes.
+    private var printWebView: WKWebView?
 
     private var localPagePath: String { "/\(kind.resourceName).html" }
 
@@ -40,7 +43,8 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         // trust messages while the main frame is a local program
         // page. An external page or iframe must never reach storage,
         // sharing, or the clipboard.
-        guard webView?.url?.scheme == "raadteacher",
+        guard message.webView === webView,
+              webView?.url?.scheme == "raadteacher",
               webView?.url?.path == localPagePath,
               let body = message.body as? [String: Any],
               let type = body["type"] as? String else {
@@ -79,7 +83,13 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
                 UIPasteboard.general.string = text
             }
         case "print":
-            printWebView()
+            if message.frameInfo.isMainFrame {
+                printMainPage()
+            } else if let html = body["html"] as? String {
+                // A subframe (Sijilli's student summary) prints its
+                // own document, not the whole program behind it.
+                printSubframeHTML(html)
+            }
         case "open-external":
             if let text = body["url"] as? String, let url = URL(string: text) {
                 openExternal(url)
@@ -91,6 +101,13 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
 
     private func shareFiles(from body: [String: Any]) {
         guard let files = body["files"] as? [[String: Any]], !files.isEmpty else { return }
+        // The programs share one small PDF/JSON at a time. Refuse
+        // absurd payloads instead of decoding them into memory whole.
+        let totalBase64 = files.reduce(0) { $0 + (($1["base64"] as? String)?.count ?? 0) }
+        guard files.count <= 20, totalBase64 <= 96 * 1024 * 1024 else {
+            store?.showAlert(title: "تعذرت المشاركة", message: "الملف كبير جدًا للمشاركة من هنا.")
+            return
+        }
         if files.count == 1,
            let name = files[0]["name"] as? String,
            let base64 = files[0]["base64"] as? String,
@@ -130,11 +147,45 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         }
     }
 
-    private func printWebView() {
+    private func printMainPage() {
         guard let webView else { return }
+        presentPrint(formatter: webView.viewPrintFormatter()) { _ in }
+    }
+
+    private func printSubframeHTML(_ html: String) {
+        guard printWebView == nil else { return }
+        guard html.utf8.count <= 2 * 1024 * 1024 else {
+            store?.showAlert(title: "تعذرت الطباعة", message: "الورقة كبيرة جدًا للطباعة من هنا.")
+            return
+        }
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        let hidden = WKWebView(
+            frame: CGRect(x: 0, y: 0, width: 794, height: 1123),
+            configuration: configuration
+        )
+        hidden.navigationDelegate = self
+        printWebView = hidden
+        hidden.loadHTMLString("<!doctype html>\n" + html, baseURL: nil)
+    }
+
+    private func presentPrint(
+        formatter: UIPrintFormatter,
+        completion: @escaping (Bool) -> Void
+    ) {
         let controller = UIPrintInteractionController.shared
-        controller.printFormatter = webView.viewPrintFormatter()
-        controller.present(animated: true, completionHandler: nil)
+        controller.printFormatter = formatter
+        let presented = controller.present(animated: true) { _, completed, _ in
+            completion(completed)
+        }
+        if !presented {
+            completion(false)
+            store?.showAlert(
+                title: "تعذرت الطباعة",
+                message: "أغلق أي قائمة مفتوحة ثم أعد المحاولة."
+            )
+        }
     }
 
     // MARK: - Navigation and downloads
@@ -144,8 +195,10 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        if navigationAction.shouldPerformDownload {
-            decisionHandler(.download)
+        if webView === printWebView {
+            // Hidden print rendering: JavaScript is disabled and the
+            // document is the program's own summary sheet.
+            decisionHandler(.allow)
             return
         }
         guard let url = navigationAction.request.url else {
@@ -153,6 +206,22 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
             return
         }
         let scheme = url.scheme?.lowercased() ?? ""
+        if navigationAction.shouldPerformDownload {
+            // Only in-page blobs/data download into the share sheet.
+            // A download of the local program page itself (the whole
+            // question bank) or of a web file must never be fetched
+            // inside the app; web links open in the browser as usual.
+            if ["blob", "data"].contains(scheme) {
+                decisionHandler(.download)
+            } else if ["http", "https"].contains(scheme),
+                      navigationAction.targetFrame?.isMainFrame ?? true {
+                openExternal(url)
+                decisionHandler(.cancel)
+            } else {
+                decisionHandler(.cancel)
+            }
+            return
+        }
         if ["tel", "mailto", "sms", "tg"].contains(scheme) {
             openExternal(url)
             decisionHandler(.cancel)
@@ -213,9 +282,48 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if webView.url?.scheme == "raadteacher", webView.url?.path == localPagePath {
+        if webView === self.webView,
+           webView.url?.scheme == "raadteacher", webView.url?.path == localPagePath {
             hasCommittedLocalPage = true
         }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === printWebView else { return }
+        presentPrint(formatter: webView.viewPrintFormatter()) { [weak self] _ in
+            self?.printWebView = nil
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFail navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        handleNavigationFailure(webView, error: error)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        handleNavigationFailure(webView, error: error)
+    }
+
+    private func handleNavigationFailure(_ failed: WKWebView, error: Error) {
+        if failed === printWebView {
+            printWebView = nil
+            store?.showAlert(title: "تعذرت الطباعة", message: error.localizedDescription)
+            return
+        }
+        // Cancellations are our own policy/recovery decisions.
+        guard failed === webView,
+              (error as NSError).code != NSURLErrorCancelled else { return }
+        store?.showAlert(
+            title: "تعذر فتح \(kind.title)",
+            message: "أعد فتح البرنامج من الرئيسية. (\(error.localizedDescription))"
+        )
     }
 
     func webView(
@@ -229,6 +337,12 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     /// iOS killed the web content process: rebuild instead of leaving
     /// a white screen that looks like the data is gone.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === printWebView {
+            printWebView = nil
+            store?.showAlert(title: "تعذرت الطباعة", message: "أعد المحاولة.")
+            return
+        }
+        guard webView === self.webView else { return }
         store?.recoverWebView(kind: kind)
     }
 
@@ -298,11 +412,13 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping () -> Void
     ) {
-        // If something is already presented (share sheet, another
-        // alert) UIKit would refuse and the completion handler
-        // would never run, hanging the page's JavaScript forever.
+        // Presenting on top of another alert is refused by UIKit
+        // and the completion handler would never run, hanging the
+        // page's JavaScript forever; complete immediately instead.
+        // (topViewController already walks to the topmost presented
+        // controller, so its presentedViewController is always nil.)
         guard let presenter = AppStore.topViewController(),
-              presenter.presentedViewController == nil else {
+              !(presenter is UIAlertController) else {
             completionHandler()
             return
         }
@@ -318,7 +434,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         completionHandler: @escaping (Bool) -> Void
     ) {
         guard let presenter = AppStore.topViewController(),
-              presenter.presentedViewController == nil else {
+              !(presenter is UIAlertController) else {
             completionHandler(false)
             return
         }
@@ -336,7 +452,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         completionHandler: @escaping (String?) -> Void
     ) {
         guard let presenter = AppStore.topViewController(),
-              presenter.presentedViewController == nil else {
+              !(presenter is UIAlertController) else {
             completionHandler(nil)
             return
         }
@@ -353,13 +469,41 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
 }
 
 enum BridgeScript {
-    static func make(program: String, snapshotJSON: String) -> String {
+    /// Injected into every frame, but only acts in subframes: their
+    /// print button must print the subframe document itself.
+    static let subframePrint = """
+    (function() {
+      if (window.top === window) return;
+      window.print = function() {
+        try {
+          window.webkit.messageHandlers.raadBridge.postMessage({
+            type: "print",
+            html: document.documentElement.outerHTML
+          });
+        } catch (e) {}
+      };
+    })();
+    """
+
+    static func make(program: String, snapshotBase64: String) -> String {
         return """
         (function() {
           if (window.__raadTeacherBridgeInstalled) return;
           window.__raadTeacherBridgeInstalled = true;
           var program = "\(program)";
-          var snapshot = \(snapshotJSON);
+          // Base64 + JSON.parse, never an object literal: a stored
+          // key like "__proto__" must survive as data, and snapshot
+          // text can never break out into script.
+          var snapshot = {};
+          try {
+            var raw = atob("\(snapshotBase64)");
+            var bytes = new Uint8Array(raw.length);
+            for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+            snapshot = JSON.parse(new TextDecoder("utf-8").decode(bytes));
+          } catch (e) { snapshot = {}; }
+          // Null-prototype store so "__proto__" and friends are
+          // ordinary keys, exactly as in real localStorage.
+          snapshot = Object.assign(Object.create(null), snapshot);
           function post(message) {
             try { window.webkit.messageHandlers.raadBridge.postMessage(message); } catch (e) {}
           }
@@ -429,7 +573,7 @@ enum BridgeScript {
           } catch (e) {}
           try {
             Object.defineProperty(window, "sessionStorage", {
-              value: makeStorage({}, false), configurable: true
+              value: makeStorage(Object.create(null), false), configurable: true
             });
           } catch (e) {}
 
@@ -488,6 +632,11 @@ enum BridgeScript {
             var anchor = event.target && event.target.closest ? event.target.closest("a") : null;
             if (!anchor) return;
             var href = anchor.href || "";
+            if (href.indexOf("raadteacher:") === 0) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
             var isDownload = anchor.hasAttribute("download") ||
               href.indexOf("blob:") === 0 || href.indexOf("data:") === 0;
             if (!isDownload) return;
