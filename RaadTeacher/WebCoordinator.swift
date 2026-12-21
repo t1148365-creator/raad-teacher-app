@@ -26,9 +26,28 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     private func openExternal(_ url: URL) {
         guard let scheme = url.scheme?.lowercased(),
               Self.externalSchemes.contains(scheme) else {
+            // A refused link is never swallowed silently. Async:
+            // this is often called from a navigation decision, and
+            // the alert must not race that decision.
+            DispatchQueue.main.async { [weak self] in
+                self?.store?.showAlert(
+                    title: "تعذر فتح الرابط",
+                    message: "هذا النوع من الروابط غير مدعوم داخل التطبيق."
+                )
+            }
             return
         }
-        UIApplication.shared.open(url)
+        UIApplication.shared.open(url) { [weak self] opened in
+            guard !opened else { return }
+            // e.g. tg:// with no Telegram installed: say so in
+            // Arabic instead of the tap appearing to do nothing.
+            DispatchQueue.main.async {
+                self?.store?.showAlert(
+                    title: "تعذر فتح الرابط",
+                    message: "لا يوجد تطبيق على الجهاز يفتح هذا الرابط، أو تعذر فتحه الآن."
+                )
+            }
+        }
     }
 
     init(kind: ProgramKind, store: AppStore) {
@@ -113,6 +132,11 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         case "open-external":
             if let text = body["url"] as? String, let url = URL(string: text) {
                 openExternal(url)
+            } else {
+                store?.showAlert(
+                    title: "تعذر فتح الرابط",
+                    message: "الرابط غير صالح."
+                )
             }
         default:
             break
@@ -150,7 +174,10 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         // The programs share one small PDF/JSON at a time. Refuse
         // absurd payloads instead of decoding them into memory whole.
         let totalBase64 = files.reduce(0) { $0 + (($1["base64"] as? String)?.utf8.count ?? 0) }
-        guard files.count <= 20, totalBase64 <= 96 * 1024 * 1024 else {
+        // Matches the bridge's 64 MiB share cap (64 MiB of data is
+        // ~85.3 MiB of base64) instead of quietly allowing more
+        // here than the page was told it may share.
+        guard files.count <= 20, totalBase64 <= 88 * 1024 * 1024 else {
             if shareId == nil {
                 store?.showAlert(title: "تعذرت المشاركة", message: "الملف كبير جدًا للمشاركة من هنا.")
             }
@@ -565,13 +592,16 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping () -> Void
     ) {
-        // Presenting on top of another alert is refused by UIKit
-        // and the completion handler would never run, hanging the
-        // page's JavaScript forever; complete immediately instead.
+        // Presenting on top of another alert (or a share sheet /
+        // file picker) is refused by UIKit and the completion
+        // handler would never run, hanging the page's JavaScript
+        // forever; complete immediately instead.
         // (topViewController already walks to the topmost presented
         // controller, so its presentedViewController is always nil.)
         guard let presenter = AppStore.topViewController(),
-              !(presenter is UIAlertController) else {
+              !(presenter is UIAlertController),
+              !(presenter is UIActivityViewController),
+              !(presenter is UIDocumentPickerViewController) else {
             completionHandler()
             return
         }
@@ -587,7 +617,9 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         completionHandler: @escaping (Bool) -> Void
     ) {
         guard let presenter = AppStore.topViewController(),
-              !(presenter is UIAlertController) else {
+              !(presenter is UIAlertController),
+              !(presenter is UIActivityViewController),
+              !(presenter is UIDocumentPickerViewController) else {
             completionHandler(false)
             return
         }
@@ -605,7 +637,9 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         completionHandler: @escaping (String?) -> Void
     ) {
         guard let presenter = AppStore.topViewController(),
-              !(presenter is UIAlertController) else {
+              !(presenter is UIAlertController),
+              !(presenter is UIActivityViewController),
+              !(presenter is UIDocumentPickerViewController) else {
             completionHandler(nil)
             return
         }
@@ -665,19 +699,19 @@ enum BridgeScript {
             // Bound persistent storage so a backup of both programs
             // stays restorable and snapshot serialization stays
             // survivable. The cap is per program in UTF-16 code
-            // units (JS string length); Arabic text is 2 bytes per
-            // unit in UTF-8, so two full programs serialize to
-            // roughly 200 MB, under the 256 MB import limit with
-            // headroom for JSON escaping. (At the old 100M cap a
-            // backup could exceed what import accepts.) Over the
-            // cap setItem throws QuotaExceededError exactly like
-            // real localStorage; both programs already catch that
-            // (the generator even retries with uploaded files
-            // stripped). Shrinking an already-oversize store is
-            // always allowed.
+            // units (JS string length) and comes from the same
+            // native constant import re-checks, so the two can
+            // never drift apart. Arabic text is 2 bytes per unit
+            // in UTF-8, so two full programs serialize to roughly
+            // 100 MB, under the 128 MiB import limit with headroom
+            // for JSON escaping. Over the cap setItem throws
+            // QuotaExceededError exactly like real localStorage;
+            // both programs already catch that (the generator even
+            // retries with uploaded files stripped). Shrinking an
+            // already-oversize store is always allowed.
             var total = 0;
             Object.keys(data).forEach(function(k) { total += k.length + data[k].length; });
-            var LIMIT = 50000000;
+            var LIMIT = \(AppStore.maxProgramStorageUnits);
             function setValue(key, value) {
               var old = Object.prototype.hasOwnProperty.call(data, key)
                 ? key.length + data[key].length : 0;
