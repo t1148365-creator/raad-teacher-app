@@ -17,6 +17,16 @@ final class AppStore: ObservableObject {
 
     init() {
         loadSnapshots()
+        // Share/download copies (which can contain grades) must not
+        // linger in tmp across sessions; iOS only purges them lazily.
+        DispatchQueue.global(qos: .utility).async {
+            for folder in ["RaadTeacherShares", "RaadTeacherDownloads"] {
+                try? FileManager.default.removeItem(
+                    at: FileManager.default.temporaryDirectory
+                        .appendingPathComponent(folder, isDirectory: true)
+                )
+            }
+        }
         // Flush any debounced write before the app leaves the foreground,
         // so the last grades typed are never lost on close.
         NotificationCenter.default.addObserver(
@@ -162,6 +172,16 @@ final class AppStore: ObservableObject {
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
+        // A real backup is far below this; refuse absurd files instead
+        // of loading them whole into memory.
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+           size > 64 * 1024 * 1024 {
+            throw NSError(
+                domain: "RaadTeacher",
+                code: 4,
+                userInfo: [NSLocalizedDescriptionKey: "ملف النسخة الاحتياطية كبير جدًا ولا يمكن أن يكون نسخة صحيحة."]
+            )
+        }
         let data = try Data(contentsOf: url)
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["app"] as? String == "RaadTeacher",
@@ -216,7 +236,8 @@ final class AppStore: ObservableObject {
     }
 
     func showAlert(title: String, message: String) {
-        guard let presenter = Self.topViewController() else { return }
+        guard let presenter = Self.topViewController(),
+              presenter.presentedViewController == nil else { return }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "حسنًا", style: .default))
         presenter.present(alert, animated: true)
@@ -239,13 +260,25 @@ final class AppStore: ObservableObject {
         // "." and ".." would point at a directory, not a file.
         cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         if cleaned.isEmpty { return "RaadTeacher-file" }
-        // Stay well under the 255-byte filename limit, keeping the
-        // extension so the share sheet still knows the file type.
+        // Stay well under the 255-BYTE filename limit (Arabic names
+        // are 2 bytes per character, so counting characters is not
+        // enough), keeping the extension so the share sheet still
+        // knows the file type.
         if cleaned.utf8.count > 180 {
-            let ext = (cleaned as NSString).pathExtension
-            let base = (cleaned as NSString).deletingPathExtension
-            let keep = ext.isEmpty ? 180 : max(1, 179 - ext.utf8.count)
-            cleaned = String(base.prefix(keep)) + (ext.isEmpty ? "" : ".\(ext)")
+            var ext = (cleaned as NSString).pathExtension
+            if ext.utf8.count > 16 { ext = "" }
+            let base = ext.isEmpty ? cleaned : (cleaned as NSString).deletingPathExtension
+            let budget = ext.isEmpty ? 180 : 179 - ext.utf8.count
+            var truncated = ""
+            var used = 0
+            for character in base {
+                let width = String(character).utf8.count
+                if used + width > budget { break }
+                truncated.append(character)
+                used += width
+            }
+            if truncated.isEmpty { truncated = "RaadTeacher-file" }
+            cleaned = truncated + (ext.isEmpty ? "" : ".\(ext)")
         }
         return cleaned
     }
@@ -287,10 +320,19 @@ final class AppStore: ObservableObject {
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
+        // Strict: this file is only ever written by the app with
+        // string values. Anything else is corruption, and returning
+        // a silently-pruned state would let the next write overwrite
+        // both the main file and the good .bak with the pruned copy.
         var loaded: [String: [String: String]] = [:]
         for (program, raw) in object {
-            guard let values = raw as? [String: Any] else { continue }
-            loaded[program] = values.compactMapValues { $0 as? String }
+            guard let values = raw as? [String: Any] else { return nil }
+            var strings: [String: String] = [:]
+            for (key, value) in values {
+                guard let text = value as? String else { return nil }
+                strings[key] = text
+            }
+            loaded[program] = strings
         }
         return loaded
     }
@@ -387,11 +429,19 @@ final class AppStore: ObservableObject {
     }
 
     private func combinedBackupData() throws -> Data {
+        // Always include both programs, even one never opened yet:
+        // import rightly rejects a backup missing a section, so an
+        // export containing only the used program would be a backup
+        // that can never be restored.
+        var programs: [String: [String: String]] = [:]
+        for kind in ProgramKind.allCases {
+            programs[kind.rawValue] = snapshots[kind.rawValue] ?? [:]
+        }
         let object: [String: Any] = [
             "app": "RaadTeacher",
             "version": 1,
             "exportedAt": ISO8601DateFormatter().string(from: Date()),
-            "programs": snapshots
+            "programs": programs
         ]
         return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
     }
