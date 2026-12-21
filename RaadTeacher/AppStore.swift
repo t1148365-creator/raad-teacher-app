@@ -11,6 +11,9 @@ final class AppStore: ObservableObject {
     /// import cannot run underneath and the exported file can never
     /// be a stale pre-import snapshot presented after the import.
     @Published var exportInFlight = false
+    /// True while a backup import is being read/parsed off the main
+    /// thread, so export and a second import cannot race it.
+    @Published var importInFlight = false
     /// Program currently on screen (nil on home); the other program's
     /// web view is the one released under memory pressure.
     var activeKind: ProgramKind?
@@ -25,6 +28,16 @@ final class AppStore: ObservableObject {
     private var backupWorkItem: DispatchWorkItem?
     private var persistWorkItem: DispatchWorkItem?
     private let persistQueue = DispatchQueue(label: "com.raad.teacher.persist", qos: .utility)
+    /// Base64 snapshot per program, refreshed on the persist queue
+    /// whenever state is written, so opening a program never has to
+    /// serialize (and base64) a potentially huge snapshot on the
+    /// main thread. Guarded by its own lock: written off-main,
+    /// read on main.
+    private let snapshotCache = SnapshotCache()
+    /// A persist/Documents failure is alerted once per episode, not
+    /// on every keystroke, and re-armed by the next success.
+    private var persistErrorAlertShown = false
+    private var documentsBackupErrorAlertShown = false
 
     /// The generator stores its telegram publish access key in
     /// localStorage under this name. It is a credential, so it stays
@@ -34,6 +47,13 @@ final class AppStore: ObservableObject {
 
     init() {
         loadSnapshots()
+        // Warm the snapshot cache off the main thread; opening a
+        // program before this lands falls back to computing once.
+        let loaded = snapshots
+        let cache = snapshotCache
+        persistQueue.async {
+            cache.update(from: loaded)
+        }
         // Share/download copies (which can contain grades) must not
         // linger in tmp across sessions; iOS only purges them lazily.
         // Only entries from before this launch are removed, so a share
@@ -136,7 +156,7 @@ final class AppStore: ObservableObject {
             WKUserScript(
                 source: BridgeScript.make(
                     program: kind.rawValue,
-                    snapshotBase64: Data(snapshotJSON(for: kind).utf8).base64EncodedString()
+                    snapshotBase64: snapshotBase64(for: kind)
                 ),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true
@@ -168,13 +188,20 @@ final class AppStore: ObservableObject {
         return webView
     }
 
-    func snapshotJSON(for kind: ProgramKind) -> String {
-        let object = snapshots[kind.rawValue] ?? [:]
-        guard let data = try? JSONSerialization.data(withJSONObject: object),
-              let text = String(data: data, encoding: .utf8) else {
-            return "{}"
+    /// Cached base64 snapshot for the bridge script. Every path
+    /// that tears a web view down (recovery, memory release,
+    /// import) flushes first, and flushing refreshes this cache,
+    /// so a rebuilt program never rolls back to older data. The
+    /// synchronous fallback only runs before the first persist.
+    private func snapshotBase64(for kind: ProgramKind) -> String {
+        if let cached = snapshotCache.value(for: kind.rawValue) {
+            return cached
         }
-        return text
+        let object = snapshots[kind.rawValue] ?? [:]
+        let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
+        let encoded = data.base64EncodedString()
+        snapshotCache.set(encoded, for: kind.rawValue)
+        return encoded
     }
 
     func storageSet(program: String, key: String, value: String) {
@@ -306,25 +333,47 @@ final class AppStore: ObservableObject {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("RaadTeacherShares", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent(safeName)
-        do {
-            try data.write(to: url, options: .atomic)
-            // Delete this share's folder as soon as its sheet really
-            // finishes, instead of leaving a grades copy in tmp
-            // until the next launch or hourly prune.
-            share(items: [url], onComplete: onComplete) {
-                try? FileManager.default.removeItem(at: directory)
+        // Write off the main thread: an exported backup can be tens
+        // of megabytes and must not freeze the home screen.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { () throws -> Void in
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: true
+                )
+                try data.write(to: url, options: .atomic)
             }
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            showAlert(title: "تعذرت المشاركة", message: error.localizedDescription)
-            onComplete?(false, false)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else {
+                        try? FileManager.default.removeItem(at: directory)
+                        onComplete?(false, false)
+                        return
+                    }
+                    switch result {
+                    case .success:
+                        // Delete this share's folder as soon as its
+                        // sheet really finishes, instead of leaving
+                        // a grades copy in tmp until the next launch
+                        // or hourly prune.
+                        self.share(items: [url], onComplete: onComplete) {
+                            try? FileManager.default.removeItem(at: directory)
+                        }
+                    case .failure(let error):
+                        try? FileManager.default.removeItem(at: directory)
+                        self.showAlert(
+                            title: "تعذرت المشاركة",
+                            message: error.localizedDescription
+                        )
+                        onComplete?(false, false)
+                    }
+                }
+            }
         }
     }
 
     func exportBackup() {
-        guard !exportInFlight else { return }
+        guard !exportInFlight, !importInFlight else { return }
         exportInFlight = true
         // Serialize off the main thread: the generator section can
         // hold uploaded files, and pretty-printing it must not
@@ -382,26 +431,93 @@ final class AppStore: ObservableObject {
         presenter.present(alert, animated: true)
     }
 
-    func importBackup(from url: URL) throws {
+    /// Reads, parses, and validates the backup off the main thread
+    /// (a large backup must not freeze the home screen), preserves
+    /// the pre-import state, then applies on the main actor.
+    func importBackup(from url: URL) async throws {
         // An export in flight holds a pre-import snapshot; letting
         // both run could present that stale file as the backup
         // after the import replaced the data.
-        guard !exportInFlight else {
+        guard !exportInFlight, !importInFlight else {
             throw NSError(
                 domain: "RaadTeacher",
                 code: 5,
-                userInfo: [NSLocalizedDescriptionKey: "انتظر انتهاء تصدير النسخة الحالية ثم استورد."]
+                userInfo: [NSLocalizedDescriptionKey: "انتظر انتهاء العملية الحالية ثم استورد."]
             )
         }
+        importInFlight = true
+        defer { importInFlight = false }
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
+        var captured = snapshots
+        var imported = try await Self.readBackupOffMain(
+            from: url, preserving: captured, queue: persistQueue
+        )
+        // A program page could write storage while the import was
+        // parsing. The pre-import copy must include those writes
+        // too, so re-preserve until the state stops moving.
+        while snapshots != captured {
+            captured = snapshots
+            try await Self.preserveOffMain(captured, queue: persistQueue)
+        }
+        // Backups deliberately exclude the telegram publish key (see
+        // combinedBackupData), so keep the key already on this device
+        // instead of forcing it to be re-entered after every import.
+        if imported[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] == nil,
+           let existingKey = snapshots[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] {
+            imported[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] = existingKey
+        }
+        snapshots = imported
+        flushPersist()
+        writeDocumentsBackup()
+        for kind in ProgramKind.allCases {
+            teardownWebView(kind: kind)
+        }
+        reloadToken += 1
+    }
+
+    nonisolated private static func readBackupOffMain(
+        from url: URL,
+        preserving captured: [String: [String: String]],
+        queue: DispatchQueue
+    ) async throws -> [String: [String: String]] {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                continuation.resume(with: Result {
+                    let imported = try parseBackupFile(at: url)
+                    // Keep the pre-import state recoverable:
+                    // importing the wrong file must not be
+                    // irreversible. Throws before anything changes.
+                    try preservePreImportState(from: captured)
+                    return imported
+                })
+            }
+        }
+    }
+
+    nonisolated private static func preserveOffMain(
+        _ captured: [String: [String: String]],
+        queue: DispatchQueue
+    ) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                continuation.resume(with: Result {
+                    try preservePreImportState(from: captured)
+                })
+            }
+        }
+    }
+
+    nonisolated private static func parseBackupFile(
+        at url: URL
+    ) throws -> [String: [String: String]] {
         // A real backup is far below this; refuse absurd files instead
         // of loading them whole into memory.
         let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
             ?? (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue
-        if let size = fileSize, size > Self.maxBackupBytes {
+        if let size = fileSize, size > maxBackupBytes {
             throw NSError(
                 domain: "RaadTeacher",
                 code: 4,
@@ -409,7 +525,7 @@ final class AppStore: ObservableObject {
             )
         }
         let data = try Data(contentsOf: url)
-        guard data.count <= Self.maxBackupBytes,
+        guard data.count <= maxBackupBytes,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["app"] as? String == "RaadTeacher",
               (object["version"] as? NSNumber)?.doubleValue == 1,
@@ -446,33 +562,44 @@ final class AppStore: ObservableObject {
             }
             imported[kind.rawValue] = values
         }
-        // Keep the pre-import state recoverable: importing the wrong
-        // file must not be irreversible.
-        try preservePreImportState()
-        // Backups deliberately exclude the telegram publish key (see
-        // combinedBackupData), so keep the key already on this device
-        // instead of forcing it to be re-entered after every import.
-        if imported[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] == nil,
-           let existingKey = snapshots[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] {
-            imported[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] = existingKey
-        }
-        snapshots = imported
-        flushPersist()
-        writeDocumentsBackup()
-        for kind in ProgramKind.allCases {
-            teardownWebView(kind: kind)
-        }
-        reloadToken += 1
+        return imported
     }
 
-    func showAlert(title: String, message: String) {
+    /// Returns whether the alert was actually presented, so a
+    /// failure alert dropped under another alert can be retried
+    /// on the next failure instead of being marked as shown.
+    @discardableResult
+    func showAlert(title: String, message: String) -> Bool {
         // Presenting on top of another alert fails silently in UIKit;
         // drop this one instead of pretending it was shown.
         guard let presenter = Self.topViewController(),
-              !(presenter is UIAlertController) else { return }
+              !(presenter is UIAlertController) else { return false }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "حسنًا", style: .default))
         presenter.present(alert, animated: true)
+        return true
+    }
+
+    /// Save failures must never be silent: the teacher would keep
+    /// typing grades that vanish on close. Alert once per episode.
+    private func reportPersistFailure(_ error: Error) {
+        guard !persistErrorAlertShown else { return }
+        if showAlert(
+            title: "تعذر حفظ البيانات",
+            message: "آخر التغييرات قد لا تبقى بعد إغلاق التطبيق. حرّر مساحة في الهاتف ثم عدّل أي خانة لإعادة الحفظ. (\(error.localizedDescription))"
+        ) {
+            persistErrorAlertShown = true
+        }
+    }
+
+    private func reportDocumentsBackupFailure(_ error: Error) {
+        guard !documentsBackupErrorAlertShown else { return }
+        if showAlert(
+            title: "تعذرت النسخة الاحتياطية التلقائية",
+            message: "نسخة الملفات الاحتياطية لم تُحدَّث. حرّر مساحة في الهاتف، وصدّر نسخة يدويًا من الرئيسية احتياطًا. (\(error.localizedDescription))"
+        ) {
+            documentsBackupErrorAlertShown = true
+        }
     }
 
     static func topViewController() -> UIViewController? {
@@ -521,7 +648,9 @@ final class AppStore: ObservableObject {
     /// becoming irreversible. Kept in Documents on purpose: the
     /// user restores it through the same file picker, so it must
     /// stay visible in Files (it contains no publish key).
-    private func preservePreImportState() throws {
+    nonisolated private static func preservePreImportState(
+        from snapshots: [String: [String: String]]
+    ) throws {
         guard snapshots.values.contains(where: { !$0.isEmpty }) else { return }
         guard let documents = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask
@@ -541,7 +670,7 @@ final class AppStore: ObservableObject {
             "RaadTeacher-pre-import-\(formatter.string(from: Date()))-\(UUID().uuidString.prefix(8)).json"
         )
         do {
-            let data = try Self.combinedBackupData(from: snapshots)
+            let data = try combinedBackupData(from: snapshots)
             try data.write(to: url, options: .atomic)
         } catch {
             throw NSError(
@@ -659,6 +788,7 @@ final class AppStore: ObservableObject {
 
     /// Debounced write on a background queue: typing grades no longer
     /// rewrites the whole file on the main thread with every keystroke.
+    /// Failures are surfaced (once per episode), never swallowed.
     private func persistSnapshots() {
         // Capture the value (copy-on-write) and serialize on the
         // background queue: serializing the whole snapshot,
@@ -668,11 +798,28 @@ final class AppStore: ObservableObject {
         let main = snapshotsURL
         let backup = snapshotsBackupURL
         persistWorkItem?.cancel()
-        let work = DispatchWorkItem {
-            guard let data = try? JSONSerialization.data(
-                withJSONObject: captured, options: [.sortedKeys]
-            ) else { return }
-            Self.writeSnapshots(data, to: main, backup: backup)
+        let cache = snapshotCache
+        let work = DispatchWorkItem { [weak self] in
+            let result = Result { () throws -> Void in
+                let data = try JSONSerialization.data(
+                    withJSONObject: captured, options: [.sortedKeys]
+                )
+                try Self.writeSnapshots(data, to: main, backup: backup)
+            }
+            // Cache reflects in-memory state even if the disk write
+            // failed, so a rebuilt program shows the latest data.
+            cache.update(from: captured)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    switch result {
+                    case .success:
+                        self.persistErrorAlertShown = false
+                    case .failure(let error):
+                        self.reportPersistFailure(error)
+                    }
+                }
+            }
         }
         persistWorkItem = work
         persistQueue.asyncAfter(deadline: .now() + 0.4, execute: work)
@@ -686,28 +833,44 @@ final class AppStore: ObservableObject {
         let captured = snapshots
         let main = snapshotsURL
         let backup = snapshotsBackupURL
+        var failure: Error?
+        let cache = snapshotCache
         persistQueue.sync {
-            guard let data = try? JSONSerialization.data(
-                withJSONObject: captured, options: [.sortedKeys]
-            ) else { return }
-            Self.writeSnapshots(data, to: main, backup: backup)
+            do {
+                let data = try JSONSerialization.data(
+                    withJSONObject: captured, options: [.sortedKeys]
+                )
+                try Self.writeSnapshots(data, to: main, backup: backup)
+            } catch {
+                failure = error
+            }
+            cache.update(from: captured)
+        }
+        if let failure {
+            reportPersistFailure(failure)
+        } else {
+            persistErrorAlertShown = false
         }
     }
 
-    nonisolated private static func writeSnapshots(_ data: Data, to main: URL, backup: URL) {
-        // Keep the previous good file as .bak before replacing it; never
-        // copy a corrupt main over a good backup.
-        if parseSnapshots(at: main) != nil,
-           let current = try? Data(contentsOf: main) {
-            try? current.write(to: backup, options: .atomic)
-        }
+    /// Writes the newest state to the main file, then mirrors it to
+    /// .bak. No re-parse of the existing file: the data was just
+    /// serialized by us, the write is atomic, and if it fails the
+    /// .bak still holds the previous good state untouched. A .bak
+    /// failure after a good main write is reported too, since
+    /// recovery would then fall back to older data.
+    nonisolated private static func writeSnapshots(
+        _ data: Data, to main: URL, backup: URL
+    ) throws {
+        try data.write(to: main, options: .atomic)
         do {
-            try data.write(to: main, options: .atomic)
-            // Backup now mirrors the newest good state, so recovery
-            // after corruption loses nothing.
-            try? data.write(to: backup, options: .atomic)
+            try data.write(to: backup, options: .atomic)
         } catch {
-            // Main write failed; .bak still holds the previous good state.
+            throw NSError(
+                domain: "RaadTeacher",
+                code: 7,
+                userInfo: [NSLocalizedDescriptionKey: "حُفظت البيانات لكن تعذر تحديث النسخة الاحتياطية الداخلية. \(error.localizedDescription)"]
+            )
         }
     }
 
@@ -748,36 +911,99 @@ final class AppStore: ObservableObject {
 
     private func writeDocumentsBackup() {
         let captured = snapshots
-        persistQueue.async {
-            Self.writeDocumentsBackup(from: captured)
+        persistQueue.async { [weak self] in
+            let result = Result { try Self.writeDocumentsBackup(from: captured) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    switch result {
+                    case .success:
+                        self.documentsBackupErrorAlertShown = false
+                    case .failure(let error):
+                        self.reportDocumentsBackupFailure(error)
+                    }
+                }
+            }
         }
     }
 
+    /// Conscious decision (reviewed 1.0.7): this backup stays
+    /// visible in Files via UIFileSharingEnabled. It is the
+    /// recovery path if the 7-day AltStore certificate expires or
+    /// the app is deleted, and the telegram publish key is stripped
+    /// from it (combinedBackupData). The privacy cost is that
+    /// anyone with the unlocked phone can see grades in Files;
+    /// removing it would risk losing the grades entirely.
     nonisolated private static func writeDocumentsBackup(
         from snapshots: [String: [String: String]]
-    ) {
+    ) throws {
         guard let documents = FileManager.default.urls(
-                for: .documentDirectory, in: .userDomainMask
-              ).first,
-              let data = try? combinedBackupData(from: snapshots) else {
-            return
+            for: .documentDirectory, in: .userDomainMask
+        ).first else {
+            throw NSError(
+                domain: "RaadTeacher",
+                code: 8,
+                userInfo: [NSLocalizedDescriptionKey: "تعذر الوصول إلى مجلد المستندات."]
+            )
         }
+        let data = try combinedBackupData(from: snapshots)
         let url = documents.appendingPathComponent("RaadTeacher-backup.json")
         // Keep the previous copy once it is an hour old, so an
         // accidental clear (or a start from corrupt storage) cannot
         // overwrite the only Documents backup with an empty state
-        // and leave nothing to restore from.
+        // and leave nothing to restore from. A previous-copy failure
+        // must not block updating the main backup, so it is
+        // reported only after the main write succeeds.
+        var previousFailure: Error?
         if let modified = (try? url.resourceValues(
                 forKeys: [.contentModificationDateKey]
             ))?.contentModificationDate,
-           modified < Date().addingTimeInterval(-3600),
-           let previous = try? Data(contentsOf: url) {
-            try? previous.write(
-                to: documents.appendingPathComponent("RaadTeacher-backup-previous.json"),
-                options: .atomic
-            )
+           modified < Date().addingTimeInterval(-3600) {
+            do {
+                let previous = try Data(contentsOf: url)
+                try previous.write(
+                    to: documents.appendingPathComponent("RaadTeacher-backup-previous.json"),
+                    options: .atomic
+                )
+            } catch {
+                previousFailure = error
+            }
         }
-        try? data.write(to: url, options: .atomic)
+        try data.write(to: url, options: .atomic)
+        if let previousFailure { throw previousFailure }
+    }
+}
+
+/// Thread-safe base64 snapshot cache: written on the persist
+/// queue, read on the main thread when a program opens.
+final class SnapshotCache {
+    private let lock = NSLock()
+    private var values: [String: String] = [:]
+
+    func value(for key: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return values[key]
+    }
+
+    func set(_ value: String, for key: String) {
+        lock.lock()
+        values[key] = value
+        lock.unlock()
+    }
+
+    func update(from snapshots: [String: [String: String]]) {
+        var encoded: [String: String] = [:]
+        for kind in ProgramKind.allCases {
+            let object = snapshots[kind.rawValue] ?? [:]
+            if let data = try? JSONSerialization.data(withJSONObject: object) {
+                encoded[kind.rawValue] = data.base64EncodedString()
+            }
+        }
+        guard !encoded.isEmpty else { return }
+        lock.lock()
+        for (key, value) in encoded { values[key] = value }
+        lock.unlock()
     }
 }
 
