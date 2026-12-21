@@ -28,6 +28,10 @@ final class AppStore: ObservableObject {
     private var backupWorkItem: DispatchWorkItem?
     private var persistWorkItem: DispatchWorkItem?
     private let persistQueue = DispatchQueue(label: "com.raad.teacher.persist", qos: .utility)
+    /// Heavy backup work (export serialization, Documents backup,
+    /// import parsing) runs here so flushPersist — a synchronous
+    /// call from the main thread — never waits behind it.
+    private let backupQueue = DispatchQueue(label: "com.raad.teacher.backup", qos: .utility)
     /// Base64 snapshot per program, refreshed on the persist queue
     /// whenever state is written, so opening a program never has to
     /// serialize (and base64) a potentially huge snapshot on the
@@ -96,7 +100,7 @@ final class AppStore: ObservableObject {
             MainActor.assumeIsolated { self?.flushPersist() }
         }
         // Both programs stay alive for instant switching, but under
-        // memory pressure the hidden one is released instead of
+        // memory pressure the hidden one(s) are released instead of
         // risking the whole app. Its data is in the native snapshot,
         // so it rebuilds fresh when opened again; only transient
         // in-page state (scroll, an ungenerated draft) is lost, which
@@ -111,7 +115,9 @@ final class AppStore: ObservableObject {
     }
 
     private func releaseInactiveWebViews() {
-        guard let activeKind, webViews.count > 1 else { return }
+        // On Home both programs are hidden, so both can go; inside
+        // a program only the hidden one is released.
+        guard webViews.count > 1 || (activeKind == nil && !webViews.isEmpty) else { return }
         flushPersist()
         for kind in ProgramKind.allCases where kind != activeKind {
             teardownWebView(kind: kind)
@@ -379,7 +385,7 @@ final class AppStore: ObservableObject {
         // hold uploaded files, and pretty-printing it must not
         // freeze the home screen.
         let captured = snapshots
-        persistQueue.async { [weak self] in
+        backupQueue.async { [weak self] in
             let result = Result { try Self.combinedBackupData(from: captured) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -453,14 +459,14 @@ final class AppStore: ObservableObject {
         }
         var captured = snapshots
         var imported = try await Self.readBackupOffMain(
-            from: url, preserving: captured, queue: persistQueue
+            from: url, preserving: captured, queue: backupQueue
         )
         // A program page could write storage while the import was
         // parsing. The pre-import copy must include those writes
         // too, so re-preserve until the state stops moving.
         while snapshots != captured {
             captured = snapshots
-            try await Self.preserveOffMain(captured, queue: persistQueue)
+            try await Self.preserveOffMain(captured, queue: backupQueue)
         }
         // Backups deliberately exclude the telegram publish key (see
         // combinedBackupData), so keep the key already on this device
@@ -911,7 +917,7 @@ final class AppStore: ObservableObject {
 
     private func writeDocumentsBackup() {
         let captured = snapshots
-        persistQueue.async { [weak self] in
+        backupQueue.async { [weak self] in
             let result = Result { try Self.writeDocumentsBackup(from: captured) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -969,8 +975,40 @@ final class AppStore: ObservableObject {
                 previousFailure = error
             }
         }
+        // One dated copy per day (the state before that day's first
+        // write), newest 7 kept, so an accidental clear cannot
+        // overwrite every recoverable copy within the same day.
+        // Skipped for very large backups so seven copies cannot
+        // fill the phone; main + previous still apply then.
+        var dailyFailure: Error?
+        let fm = FileManager.default
+        let dayFormatter = DateFormatter()
+        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dayFormatter.dateFormat = "yyyy-MM-dd"
+        let daily = documents.appendingPathComponent(
+            "RaadTeacher-daily-\(dayFormatter.string(from: Date())).json"
+        )
+        let existingSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if !fm.fileExists(atPath: daily.path),
+           fm.fileExists(atPath: url.path),
+           existingSize <= 32 * 1024 * 1024 {
+            do {
+                try fm.copyItem(at: url, to: daily)
+                let all = try fm.contentsOfDirectory(
+                    at: documents, includingPropertiesForKeys: nil
+                )
+                .filter { $0.lastPathComponent.hasPrefix("RaadTeacher-daily-") }
+                .sorted { $0.lastPathComponent > $1.lastPathComponent }
+                for old in all.dropFirst(7) {
+                    try? fm.removeItem(at: old)
+                }
+            } catch {
+                dailyFailure = error
+            }
+        }
         try data.write(to: url, options: .atomic)
         if let previousFailure { throw previousFailure }
+        if let dailyFailure { throw dailyFailure }
     }
 }
 
