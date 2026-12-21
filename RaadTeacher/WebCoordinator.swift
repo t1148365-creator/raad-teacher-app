@@ -33,7 +33,12 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        guard let body = message.body as? [String: Any],
+        // The bridge script is injected into every frame, so only
+        // trust messages while the main frame is a local program
+        // page. An external page or iframe must never reach storage,
+        // sharing, or the clipboard.
+        guard webView?.url?.scheme == "raadteacher",
+              let body = message.body as? [String: Any],
               let type = body["type"] as? String else {
             return
         }
@@ -84,12 +89,21 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         var urls: [URL] = []
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("RaadTeacherShares", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for file in files {
             guard let name = file["name"] as? String,
                   let base64 = file["base64"] as? String,
                   let data = Data(base64Encoded: base64) else { continue }
-            let url = directory.appendingPathComponent(AppStore.safeFilename(name))
+            var url = directory.appendingPathComponent(AppStore.safeFilename(name))
+            var counter = 2
+            while FileManager.default.fileExists(atPath: url.path) {
+                let base = (AppStore.safeFilename(name) as NSString).deletingPathExtension
+                let ext = (AppStore.safeFilename(name) as NSString).pathExtension
+                let renamed = ext.isEmpty ? "\(base)-\(counter)" : "\(base)-\(counter).\(ext)"
+                url = directory.appendingPathComponent(renamed)
+                counter += 1
+            }
             if (try? data.write(to: url, options: .atomic)) != nil {
                 urls.append(url)
             }
@@ -127,15 +141,20 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
             decisionHandler(.cancel)
             return
         }
-        if navigationAction.navigationType == .linkActivated,
-           ["http", "https"].contains(scheme) {
-            openExternal(url)
+        if ["http", "https"].contains(scheme) {
+            // Web pages never load inside the app (the bridge script
+            // would be injected into them). Main-frame links open in
+            // the browser; subframe web content is refused. Program
+            // network calls use fetch, which is not a navigation.
+            if navigationAction.targetFrame?.isMainFrame ?? true {
+                openExternal(url)
+            }
             decisionHandler(.cancel)
             return
         }
         // Local program pages and in-page blobs only; refuse any other
         // scheme instead of letting the web view chase it.
-        if ["raadteacher", "blob", "data", "about", "http", "https"].contains(scheme) {
+        if ["raadteacher", "blob", "data", "about"].contains(scheme) {
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)
@@ -180,6 +199,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     ) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("RaadTeacherDownloads", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent(AppStore.safeFilename(suggestedFilename))
         try? FileManager.default.removeItem(at: url)
