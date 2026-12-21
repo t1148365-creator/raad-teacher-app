@@ -125,7 +125,7 @@ struct ContentView: View {
                         Text(selected.title)
                             .font(.headline)
                         Spacer()
-                        Text("1.0.6")
+                        Text("1.0.7")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -154,11 +154,13 @@ struct ContentView: View {
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                do {
-                    try store.importBackup(from: url)
-                    message = "استُوردت النسخة الاحتياطية بنجاح."
-                } catch {
-                    message = "تعذر استيراد النسخة الاحتياطية: \(error.localizedDescription)"
+                Task {
+                    do {
+                        try await store.importBackup(from: url)
+                        message = "استُوردت النسخة الاحتياطية بنجاح."
+                    } catch {
+                        message = "تعذر استيراد النسخة الاحتياطية: \(error.localizedDescription)"
+                    }
                 }
             case .failure(let error):
                 let nsError = error as NSError
@@ -190,7 +192,7 @@ struct ContentView: View {
                             .font(.largeTitle.bold())
                         Text("اختر البرنامج الذي تريد الدخول إليه")
                             .foregroundStyle(.secondary)
-                        Text("الإصدار 1.0.6")
+                        Text("الإصدار 1.0.7")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -244,7 +246,7 @@ struct ContentView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(store.exportInFlight)
+                            .disabled(store.exportInFlight || store.importInFlight)
 
                             Button {
                                 importingBackup = true
@@ -253,7 +255,7 @@ struct ContentView: View {
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.bordered)
-                            .disabled(store.exportInFlight)
+                            .disabled(store.exportInFlight || store.importInFlight)
                         }
                     }
                     .padding(18)
