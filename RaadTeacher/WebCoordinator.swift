@@ -1,16 +1,26 @@
 import Foundation
 import UIKit
-import UniformTypeIdentifiers
 import WebKit
 
 @MainActor
-final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate, UIDocumentPickerDelegate {
+final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
     let kind: ProgramKind
     weak var store: AppStore?
     weak var webView: WKWebView?
 
-    private var openPanelCompletion: (([URL]?) -> Void)?
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+
+    /// Only these schemes may leave the app. Anything else a page asks
+    /// for (shortcuts://, itms-services://, ...) is refused.
+    private static let externalSchemes: Set<String> = ["http", "https", "tel", "mailto", "sms", "tg"]
+
+    private func openExternal(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(),
+              Self.externalSchemes.contains(scheme) else {
+            return
+        }
+        UIApplication.shared.open(url)
+    }
 
     init(kind: ProgramKind, store: AppStore) {
         self.kind = kind
@@ -54,7 +64,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
             printWebView()
         case "open-external":
             if let text = body["url"] as? String, let url = URL(string: text) {
-                UIApplication.shared.open(url)
+                openExternal(url)
             }
         default:
             break
@@ -111,19 +121,25 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
             decisionHandler(.allow)
             return
         }
-        if ["tel", "mailto", "sms", "tg"].contains(url.scheme?.lowercased() ?? "") {
-            UIApplication.shared.open(url)
+        let scheme = url.scheme?.lowercased() ?? ""
+        if ["tel", "mailto", "sms", "tg"].contains(scheme) {
+            openExternal(url)
             decisionHandler(.cancel)
             return
         }
         if navigationAction.navigationType == .linkActivated,
-           let scheme = url.scheme?.lowercased(),
            ["http", "https"].contains(scheme) {
-            UIApplication.shared.open(url)
+            openExternal(url)
             decisionHandler(.cancel)
             return
         }
-        decisionHandler(.allow)
+        // Local program pages and in-page blobs only; refuse any other
+        // scheme instead of letting the web view chase it.
+        if ["raadteacher", "blob", "data", "about", "http", "https"].contains(scheme) {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(.cancel)
+        }
     }
 
     func webView(
@@ -132,6 +148,12 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
         decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
+    }
+
+    /// iOS killed the web content process: rebuild instead of leaving
+    /// a white screen that looks like the data is gone.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        store?.recoverWebView(kind: kind)
     }
 
     func webView(
@@ -188,7 +210,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
             if url.scheme == "raadteacher" {
                 webView.load(navigationAction.request)
             } else {
-                UIApplication.shared.open(url)
+                openExternal(url)
             }
         }
         return nil
@@ -245,15 +267,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         presenter.present(alert, animated: true)
     }
 
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        openPanelCompletion?(urls)
-        openPanelCompletion = nil
-    }
 
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        openPanelCompletion?(nil)
-        openPanelCompletion = nil
-    }
 }
 
 enum BridgeScript {
