@@ -1,16 +1,16 @@
 # Build status
 
-- Run: 50703251014
-- Commit: 9e0e2410aa8b56a1b4323a944271cf9fc11642ff
+- Run: 50703984888
+- Commit: 07a77550949b05c076fc2b45a680cd9f2b270e15
 - Job status: success
 
 ```text
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app/RaadTeacher.xcodeproj
-    /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode_16.4.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.5.sdk -o /Users/runner/work/raad-teacher-app/raad-teacher-app/build/SDKStatCaches.noindex/iphoneos18.5-22F76-a529daf784b3616c7c04a36aeb7f5c05.sdkstatcache
-
-CreateBuildDirectory /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products
-    cd /Users/runner/work/raad-teacher-app/raad-teacher-app/RaadTeacher.xcodeproj
     builtin-create-build-directory /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products
+
+ClangStatCache /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode_16.4.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.5.sdk /Users/runner/work/raad-teacher-app/raad-teacher-app/build/SDKStatCaches.noindex/iphoneos18.5-22F76-a529daf784b3616c7c04a36aeb7f5c05.sdkstatcache
+    cd /Users/runner/work/raad-teacher-app/raad-teacher-app/RaadTeacher.xcodeproj
+    /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode_16.4.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.5.sdk -o /Users/runner/work/raad-teacher-app/raad-teacher-app/build/SDKStatCaches.noindex/iphoneos18.5-22F76-a529daf784b3616c7c04a36aeb7f5c05.sdkstatcache
 
 CreateBuildDirectory /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/EagerLinkingTBDs/Release-iphoneos
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app/RaadTeacher.xcodeproj
@@ -24,10 +24,6 @@ CreateBuildDirectory /Users/runner/work/raad-teacher-app/raad-teacher-app/build/
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app/RaadTeacher.xcodeproj
     builtin-create-build-directory /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos
 
-WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher.hmap (in target 'RaadTeacher' from project 'RaadTeacher')
-    cd /Users/runner/work/raad-teacher-app/raad-teacher-app
-    write-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher.hmap
-
 WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher.DependencyStaticMetadataFileList (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     write-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher.DependencyStaticMetadataFileList
@@ -35,6 +31,10 @@ WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Bu
 WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher.DependencyMetadataFileList (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     write-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher.DependencyMetadataFileList
+
+WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher.hmap (in target 'RaadTeacher' from project 'RaadTeacher')
+    cd /Users/runner/work/raad-teacher-app/raad-teacher-app
+    write-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher.hmap
 
 WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher-project-headers.hmap (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
@@ -56,21 +56,21 @@ WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Bu
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     write-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher-all-non-framework-target-headers.hmap
 
-WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.SwiftFileList (in target 'RaadTeacher' from project 'RaadTeacher')
-    cd /Users/runner/work/raad-teacher-app/raad-teacher-app
-    write-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.SwiftFileList
-
 WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher_const_extract_protocols.json (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     write-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher_const_extract_protocols.json
 
-WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.LinkFileList (in target 'RaadTeacher' from project 'RaadTeacher')
+WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.SwiftFileList (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
-    write-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.LinkFileList
+    write-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.SwiftFileList
 
 WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.SwiftConstValuesFileList (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     write-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.SwiftConstValuesFileList
+
+WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.LinkFileList (in target 'RaadTeacher' from project 'RaadTeacher')
+    cd /Users/runner/work/raad-teacher-app/raad-teacher-app
+    write-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.LinkFileList
 
 WriteAuxiliaryFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher-OutputFileMap.json (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
@@ -80,13 +80,13 @@ MkDir /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     /bin/mkdir -p /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app
 
-MkDir /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_output/unthinned (in target 'RaadTeacher' from project 'RaadTeacher')
-    cd /Users/runner/work/raad-teacher-app/raad-teacher-app
-    /bin/mkdir -p /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_output/unthinned
-
 MkDir /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_output/thinned (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     /bin/mkdir -p /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_output/thinned
+
+MkDir /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_output/unthinned (in target 'RaadTeacher' from project 'RaadTeacher')
+    cd /Users/runner/work/raad-teacher-app/raad-teacher-app
+    /bin/mkdir -p /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_output/unthinned
 
 CpResource /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/sijilli.html /Users/runner/work/raad-teacher-app/raad-teacher-app/RaadTeacher/Resources/sijilli.html (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
@@ -131,9 +131,9 @@ SwiftDriver\ Compilation RaadTeacher normal arm64 com.apple.xcode.tools.swift.co
 LinkAssetCatalog /Users/runner/work/raad-teacher-app/raad-teacher-app/RaadTeacher/Assets.xcassets (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     builtin-linkAssetCatalog --thinned /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_output/thinned --thinned-dependencies /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_dependencies_thinned --thinned-info-plist-content /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_generated_info.plist_thinned --unthinned /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_output/unthinned --unthinned-dependencies /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_dependencies_unthinned --unthinned-info-plist-content /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_generated_info.plist_unthinned --output /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app --plist-output /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/assetcatalog_generated_info.plist
-note: Emplaced /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/AppIcon60x60@2x.png (in target 'RaadTeacher' from project 'RaadTeacher')
-note: Emplaced /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/Assets.car (in target 'RaadTeacher' from project 'RaadTeacher')
 note: Emplaced /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/AppIcon76x76@2x~ipad.png (in target 'RaadTeacher' from project 'RaadTeacher')
+note: Emplaced /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/Assets.car (in target 'RaadTeacher' from project 'RaadTeacher')
+note: Emplaced /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/AppIcon60x60@2x.png (in target 'RaadTeacher' from project 'RaadTeacher')
 
 ProcessInfoPlistFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/Info.plist /Users/runner/work/raad-teacher-app/raad-teacher-app/RaadTeacher/Info.plist (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
@@ -157,13 +157,13 @@ Copy /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/R
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.swiftdoc /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.swiftmodule/arm64-apple-ios.swiftdoc
 
-Copy /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.swiftmodule/Project/arm64-apple-ios.swiftsourceinfo /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.swiftsourceinfo (in target 'RaadTeacher' from project 'RaadTeacher')
-    cd /Users/runner/work/raad-teacher-app/raad-teacher-app
-    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.swiftsourceinfo /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.swiftmodule/Project/arm64-apple-ios.swiftsourceinfo
-
 Copy /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.swiftmodule/arm64-apple-ios.abi.json /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.abi.json (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.abi.json /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.swiftmodule/arm64-apple-ios.abi.json
+
+Copy /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.swiftmodule/Project/arm64-apple-ios.swiftsourceinfo /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.swiftsourceinfo (in target 'RaadTeacher' from project 'RaadTeacher')
+    cd /Users/runner/work/raad-teacher-app/raad-teacher-app
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.swiftsourceinfo /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.swiftmodule/Project/arm64-apple-ios.swiftsourceinfo
 
 Ld /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/RaadTeacher normal (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
@@ -177,8 +177,8 @@ Ignoring --strip-bitcode because --sign was not passed
 ExtractAppIntentsMetadata (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor --toolchain-dir /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain --module-name RaadTeacher --sdk-root /Applications/Xcode_16.4.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.5.sdk --xcode-version 16F6 --platform-family iOS --deployment-target 17.0 --bundle-identifier com.raad.teacher --output /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app --target-triple arm64-apple-ios17.0 --binary-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/RaadTeacher --dependency-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher_dependency_info.dat --stringsdata-file /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/ExtractedAppShortcutsMetadata.stringsdata --source-file-list /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.SwiftFileList --metadata-file-list /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher.DependencyMetadataFileList --static-metadata-file-list /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher.DependencyStaticMetadataFileList --swift-const-vals-list /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/Objects-normal/arm64/RaadTeacher.SwiftConstValuesFileList --compile-time-extraction --deployment-aware-processing --validate-assistant-intents --no-app-shortcuts-localization
-2026-12-21 00:48:34.732 appintentsmetadataprocessor[7660:26153] Starting appintentsmetadataprocessor export
-2026-12-21 00:48:34.735 appintentsmetadataprocessor[7660:26153] warning: Metadata extraction skipped. No AppIntents.framework dependency found.
+2026-12-21 00:55:28.595 appintentsmetadataprocessor[1963:9777] Starting appintentsmetadataprocessor export
+2026-12-21 00:55:28.597 appintentsmetadataprocessor[1963:9777] warning: Metadata extraction skipped. No AppIntents.framework dependency found.
 
 GenerateDSYMFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app.dSYM /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/RaadTeacher (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
@@ -187,8 +187,8 @@ GenerateDSYMFile /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Buil
 AppIntentsSSUTraining (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
     /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsnltrainingprocessor --infoplist-path /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/Info.plist --temp-dir-path /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/ssu --bundle-id com.raad.teacher --product-path /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app --extracted-metadata-path /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app/Metadata.appintents --metadata-file-list /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Intermediates.noindex/RaadTeacher.build/Release-iphoneos/RaadTeacher.build/RaadTeacher.DependencyMetadataFileList --archive-ssu-assets
-2026-12-21 00:48:34.783 appintentsnltrainingprocessor[7662:26157] Parsing options for appintentsnltrainingprocessor
-2026-12-21 00:48:34.784 appintentsnltrainingprocessor[7662:26157] No AppShortcuts found - Skipping.
+2026-12-21 00:55:28.621 appintentsnltrainingprocessor[1965:9779] Parsing options for appintentsnltrainingprocessor
+2026-12-21 00:55:28.621 appintentsnltrainingprocessor[1965:9779] No AppShortcuts found - Skipping.
 
 RegisterExecutionPolicyException /Users/runner/work/raad-teacher-app/raad-teacher-app/build/Build/Products/Release-iphoneos/RaadTeacher.app (in target 'RaadTeacher' from project 'RaadTeacher')
     cd /Users/runner/work/raad-teacher-app/raad-teacher-app
