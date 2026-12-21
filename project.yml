@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.6"
-    CURRENT_PROJECT_VERSION: "7"
+    MARKETING_VERSION: "1.0.7"
+    CURRENT_PROJECT_VERSION: "8"
 targets:
   RaadTeacher:
     type: application
@@ -35,6 +35,9 @@ targets:
         UIRequiresFullScreen: false
         NSCameraUsageDescription: "لتصوير صورة رسم سؤال وإضافتها إلى مولّد الأسئلة عند اختيارك ذلك."
         NSPhotoLibraryUsageDescription: "لاختيار صورة رسم سؤال من مكتبة الصور عند اختيارك ذلك."
+        # Conscious decision: the Documents backup stays visible in
+        # Files as the recovery path if the AltStore certificate
+        # expires; it never contains the telegram publish key.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
     settings:
