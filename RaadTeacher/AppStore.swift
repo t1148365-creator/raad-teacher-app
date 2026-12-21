@@ -214,11 +214,25 @@ final class AppStore: ObservableObject {
     /// completion always runs exactly once — completed, aborted by
     /// the user, or refused/failed — so callers waiting on it (the
     /// navigator.share promise, the export busy flag) never hang.
-    func share(items: [Any], onComplete: ((Bool, Bool) -> Void)? = nil) {
-        share(items: items, box: ShareCompletionBox(handler: onComplete), retried: false)
+    func share(
+        items: [Any],
+        onComplete: ((Bool, Bool) -> Void)? = nil,
+        cleanup: (() -> Void)? = nil
+    ) {
+        share(
+            items: items,
+            box: ShareCompletionBox(handler: onComplete),
+            cleanup: cleanup,
+            retried: false
+        )
     }
 
-    private func share(items: [Any], box: ShareCompletionBox, retried: Bool) {
+    private func share(
+        items: [Any],
+        box: ShareCompletionBox,
+        cleanup: (() -> Void)?,
+        retried: Bool
+    ) {
         let presenter = Self.topViewController()
         guard shareItem == nil,
               !(presenter is UIAlertController),
@@ -230,21 +244,26 @@ final class AppStore: ObservableObject {
             if !retried, let presenter, presenter.isBeingDismissed {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                     guard let self else {
+                        cleanup?()
                         box.call(completed: false, aborted: false)
                         return
                     }
-                    self.share(items: items, box: box, retried: true)
+                    self.share(items: items, box: box, cleanup: cleanup, retried: true)
                 }
             } else {
+                // Never presented: the temporary copy can go now.
+                cleanup?()
                 box.call(completed: false, aborted: false)
             }
             return
         }
-        shareItem = ShareItem(items: items, completion: box)
+        shareItem = ShareItem(items: items, completion: box, cleanup: cleanup)
         // Backstop: if the sheet's completion somehow never arrives,
         // settle waiters instead of leaving them (and the export
         // buttons) stuck until relaunch. The sheet itself is left
         // alone; a late real completion is ignored by the box.
+        // Cleanup is NOT run here: the sheet may still be open and
+        // need its file. The launch/hourly prune catches leftovers.
         DispatchQueue.main.asyncAfter(deadline: .now() + 900) {
             box.call(completed: false, aborted: true)
         }
@@ -291,8 +310,14 @@ final class AppStore: ObservableObject {
         let url = directory.appendingPathComponent(safeName)
         do {
             try data.write(to: url, options: .atomic)
-            share(items: [url], onComplete: onComplete)
+            // Delete this share's folder as soon as its sheet really
+            // finishes, instead of leaving a grades copy in tmp
+            // until the next launch or hourly prune.
+            share(items: [url], onComplete: onComplete) {
+                try? FileManager.default.removeItem(at: directory)
+            }
         } catch {
+            try? FileManager.default.removeItem(at: directory)
             showAlert(title: "تعذرت المشاركة", message: error.localizedDescription)
             onComplete?(false, false)
         }
@@ -423,7 +448,7 @@ final class AppStore: ObservableObject {
         }
         // Keep the pre-import state recoverable: importing the wrong
         // file must not be irreversible.
-        preservePreImportState()
+        try preservePreImportState()
         // Backups deliberately exclude the telegram publish key (see
         // combinedBackupData), so keep the key already on this device
         // instead of forcing it to be re-entered after every import.
@@ -491,22 +516,39 @@ final class AppStore: ObservableObject {
         return cleaned
     }
 
-    private func preservePreImportState() {
-        guard !snapshots.isEmpty,
-              let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
-              let data = try? Self.combinedBackupData(from: snapshots) else {
-            return
+    /// Saves the current state before an import replaces it. Throws
+    /// on any failure so the import aborts instead of silently
+    /// becoming irreversible. Kept in Documents on purpose: the
+    /// user restores it through the same file picker, so it must
+    /// stay visible in Files (it contains no publish key).
+    private func preservePreImportState() throws {
+        guard snapshots.values.contains(where: { !$0.isEmpty }) else { return }
+        guard let documents = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask
+        ).first else {
+            throw NSError(
+                domain: "RaadTeacher",
+                code: 6,
+                userInfo: [NSLocalizedDescriptionKey: "تعذر حفظ نسخة ما قبل الاستيراد، فلم تُستبدل بياناتك الحالية."]
+            )
         }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        // UUID suffix: two imports in the same second must not
+        // overwrite each other's only way back.
         let url = documents.appendingPathComponent(
-            "RaadTeacher-pre-import-\(formatter.string(from: Date())).json"
+            "RaadTeacher-pre-import-\(formatter.string(from: Date()))-\(UUID().uuidString.prefix(8)).json"
         )
         do {
+            let data = try Self.combinedBackupData(from: snapshots)
             try data.write(to: url, options: .atomic)
         } catch {
-            return
+            throw NSError(
+                domain: "RaadTeacher",
+                code: 6,
+                userInfo: [NSLocalizedDescriptionKey: "تعذر حفظ نسخة ما قبل الاستيراد، فلم تُستبدل بياناتك الحالية. \(error.localizedDescription)"]
+            )
         }
         // Keep only the newest few: every import otherwise leaves a
         // full copy of both programs in Documents forever.
@@ -554,6 +596,11 @@ final class AppStore: ObservableObject {
         // string values. Anything else is corruption, and returning
         // a silently-pruned state would let the next write overwrite
         // both the main file and the good .bak with the pruned copy.
+        // Unknown sections are corruption too: this file only ever
+        // holds the two programs, so anything else means falling
+        // back to the .bak instead of carrying junk forward forever.
+        let allowed = Set(ProgramKind.allCases.map(\.rawValue))
+        guard object.keys.allSatisfy({ allowed.contains($0) }) else { return nil }
         var loaded: [String: [String: String]] = [:]
         for (program, raw) in object {
             guard let values = raw as? [String: Any] else { return nil }
