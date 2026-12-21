@@ -20,17 +20,47 @@ final class AppStore: ObservableObject {
 
     /// Largest backup import will accept. Export warns above this
     /// instead of silently producing a file that cannot be restored.
-    static let maxBackupBytes = 256 * 1024 * 1024
+    /// 128 MiB is already far beyond a real register/settings
+    /// backup; the old 256 MiB meant parsing a file whose JSON
+    /// object graph could get the app killed for memory on import,
+    /// i.e. a backup that looks restorable but is not.
+    static let maxBackupBytes = 128 * 1024 * 1024
+    /// Per-program storage cap in UTF-16 code units, enforced by
+    /// the bridge script (which reads this same constant) and
+    /// re-checked on import before anything is touched. Two full
+    /// programs of Arabic text serialize to roughly 100 MB, under
+    /// the import limit with headroom for JSON escaping.
+    static let maxProgramStorageUnits = 25_000_000
+    /// Whether the telegram publish key is saved on this device.
+    /// Status only — the value itself is never published to the UI.
+    @Published private(set) var publishKeySaved = false
+    /// Persistent save-failure notices: set while the failure
+    /// lasts and cleared by the next success, so the home screen
+    /// and program bar keep showing them instead of relying on a
+    /// single alert that can be missed or dismissed.
+    @Published private(set) var persistFailureMessage: String?
+    @Published private(set) var documentsBackupFailureMessage: String?
+    var saveFailureMessage: String? {
+        persistFailureMessage ?? documentsBackupFailureMessage
+    }
 
     private var snapshots: [String: [String: String]] = [:]
     private var webViews: [ProgramKind: WKWebView] = [:]
     private var coordinators: [ProgramKind: WebCoordinator] = [:]
     private var backupWorkItem: DispatchWorkItem?
     private var persistWorkItem: DispatchWorkItem?
+    /// Monotonic persist generation: a debounced write's completion
+    /// must not clear (or raise) the failure banner after a newer
+    /// synchronous flush has already reported its own result.
+    private var persistGeneration = 0
     private let persistQueue = DispatchQueue(label: "com.raad.teacher.persist", qos: .utility)
     /// Heavy backup work (export serialization, Documents backup,
     /// import parsing) runs here so flushPersist — a synchronous
-    /// call from the main thread — never waits behind it.
+    /// call from the main thread — never waits behind it. This
+    /// serial queue is also the automatic-backup lock: every
+    /// Documents/pre-import write is captured and enqueued on the
+    /// main actor in order and executed here one at a time, so an
+    /// older automatic copy can never land after a newer one.
     private let backupQueue = DispatchQueue(label: "com.raad.teacher.backup", qos: .utility)
     /// Base64 snapshot per program, refreshed on the persist queue
     /// whenever state is written, so opening a program never has to
@@ -57,6 +87,7 @@ final class AppStore: ObservableObject {
 
     init() {
         loadSnapshots()
+        publishKeySaved = Self.hasPublishKey(in: snapshots)
         // Warm the snapshot cache off the main thread; opening a
         // program before this lands falls back to computing once.
         let loaded = snapshots
@@ -226,6 +257,7 @@ final class AppStore: ObservableObject {
         var values = snapshots[program] ?? [:]
         values[key] = value
         snapshots[program] = values
+        refreshPublishKeySaved()
         persistSnapshots()
         scheduleDocumentsBackup()
     }
@@ -234,8 +266,44 @@ final class AppStore: ObservableObject {
         var values = snapshots[program] ?? [:]
         values.removeValue(forKey: key)
         snapshots[program] = values
+        refreshPublishKeySaved()
         persistSnapshots()
         scheduleDocumentsBackup()
+    }
+
+    private func refreshPublishKeySaved() {
+        // Guarded: this runs on every storage write, and an
+        // unchanged @Published assignment would still re-render
+        // the shell on every keystroke.
+        let saved = Self.hasPublishKey(in: snapshots)
+        if saved != publishKeySaved { publishKeySaved = saved }
+    }
+
+    /// A whitespace-only value is not a saved key.
+    nonisolated private static func hasPublishKey(
+        in snapshots: [String: [String: String]]
+    ) -> Bool {
+        let value = snapshots[ProgramKind.generator.rawValue]?[publishKeyStorageKey] ?? ""
+        return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Clears the publish key at raad's request from the home
+    /// screen. Returns whether the clear was persisted; on failure
+    /// the key is still gone from this session and the persistent
+    /// save banner is up, but it may reappear after relaunch until
+    /// the clear is repeated. The generator web view is torn down
+    /// either way so its in-page copy cannot keep publishing (or
+    /// re-save the key) after the clear.
+    @discardableResult
+    func clearPublishKey() -> Bool {
+        guard publishKeySaved else { return true }
+        snapshots[ProgramKind.generator.rawValue]?
+            .removeValue(forKey: Self.publishKeyStorageKey)
+        refreshPublishKeySaved()
+        let persisted = flushPersist()
+        scheduleDocumentsBackup()
+        teardownWebView(kind: .generator)
+        return persisted
     }
 
     func storageClear(program: String) {
@@ -252,6 +320,7 @@ final class AppStore: ObservableObject {
             }
         }
         snapshots[program] = [:]
+        refreshPublishKeySaved()
         persistSnapshots()
         scheduleDocumentsBackup()
     }
@@ -448,8 +517,20 @@ final class AppStore: ObservableObject {
                             // refuse without saying so first.
                             self.confirmOversizeExport(data: data, filename: filename)
                         } else {
-                            self.shareFile(data: data, filename: filename) { [weak self] _, _ in
+                            self.shareFile(data: data, filename: filename) { [weak self] completed, aborted in
                                 self?.exportInFlight = false
+                                if !completed, !aborted {
+                                    // Refused (another sheet/dialog
+                                    // was up): the buttons are free
+                                    // again, and the tap is not
+                                    // swallowed silently.
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                        self?.showAlert(
+                                            title: "تعذر فتح المشاركة",
+                                            message: "أغلق أي قائمة مفتوحة ثم صدّر النسخة من جديد."
+                                        )
+                                    }
+                                }
                             }
                         }
                     case .failure(let error):
@@ -463,8 +544,19 @@ final class AppStore: ObservableObject {
 
     private func confirmOversizeExport(data: Data, filename: String) {
         guard let presenter = Self.topViewController(),
-              !(presenter is UIAlertController) else {
+              !(presenter is UIAlertController),
+              !(presenter is UIActivityViewController),
+              !(presenter is UIDocumentPickerViewController) else {
+            // Never leave the backup buttons frozen behind a
+            // dialog that could not be shown, and say so once the
+            // blocking dialog has had a chance to go away.
             exportInFlight = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.showAlert(
+                    title: "تعذر التصدير",
+                    message: "أغلق أي قائمة مفتوحة ثم صدّر النسخة من جديد."
+                )
+            }
             return
         }
         let alert = UIAlertController(
@@ -477,8 +569,16 @@ final class AppStore: ObservableObject {
         })
         alert.addAction(UIAlertAction(title: "مشاركة رغم ذلك", style: .default) { [weak self] _ in
             guard let self else { return }
-            self.shareFile(data: data, filename: filename) { [weak self] _, _ in
+            self.shareFile(data: data, filename: filename) { [weak self] completed, aborted in
                 self?.exportInFlight = false
+                if !completed, !aborted {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        self?.showAlert(
+                            title: "تعذر فتح المشاركة",
+                            message: "أغلق أي قائمة مفتوحة ثم صدّر النسخة من جديد."
+                        )
+                    }
+                }
             }
         })
         presenter.present(alert, animated: true)
@@ -515,15 +615,50 @@ final class AppStore: ObservableObject {
             captured = snapshots
             try await Self.preserveOffMain(captured, queue: backupQueue)
         }
+        // Semantic-emptiness check, still before anything is
+        // touched: a backup whose programs hold only empty values
+        // ("", "{}", "[]", "null", …) must not wipe real data just
+        // because its sections are present. Restoring it onto an
+        // already-empty device stays allowed. The publish key does
+        // not count as content on either side.
+        if Self.isSemanticallyEmpty(imported),
+           !Self.isSemanticallyEmpty(snapshots) {
+            throw NSError(
+                domain: "RaadTeacher",
+                code: 9,
+                userInfo: [NSLocalizedDescriptionKey: "هذه النسخة فارغة، فلم تُستبدل بياناتك الحالية. اختر نسخة فيها بيانات."]
+            )
+        }
         // Backups deliberately exclude the telegram publish key (see
         // combinedBackupData), so keep the key already on this device
         // instead of forcing it to be re-entered after every import.
-        if imported[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] == nil,
-           let existingKey = snapshots[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] {
+        // A hand-crafted backup must not plant a publish key either:
+        // drop any key in the file, then restore this device's own.
+        imported[ProgramKind.generator.rawValue]?.removeValue(forKey: Self.publishKeyStorageKey)
+        if let existingKey = snapshots[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] {
             imported[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] = existingKey
         }
+        // Apply and persist as one step. If the persist fails, roll
+        // the in-memory state back to the pre-import state and
+        // persist that instead: the import either lands whole or
+        // not at all, and the still-open program pages (not torn
+        // down on this path) stay consistent with the data. The
+        // pre-import copy in Files remains as a second way back.
+        let previous = snapshots
         snapshots = imported
-        flushPersist()
+        refreshPublishKeySaved()
+        guard flushPersist() else {
+            snapshots = previous
+            refreshPublishKeySaved()
+            let rolledBack = flushPersist()
+            throw NSError(
+                domain: "RaadTeacher",
+                code: 10,
+                userInfo: [NSLocalizedDescriptionKey: rolledBack
+                    ? "تعذر حفظ النسخة المستوردة، فبقيت بياناتك السابقة كما هي. حرّر مساحة في الهاتف ثم استورد من جديد."
+                    : "تعذر حفظ النسخة المستوردة وتعذر إعادة حفظ بياناتك السابقة؛ نسخة ما قبل الاستيراد محفوظة في الملفات. حرّر مساحة في الهاتف ثم أعد فتح التطبيق."]
+            )
+        }
         writeDocumentsBackup()
         for kind in ProgramKind.allCases {
             teardownWebView(kind: kind)
@@ -622,6 +757,17 @@ final class AppStore: ObservableObject {
         // A real export always contains both programs with string
         // values. Anything else is rejected whole, so a partial or
         // hand-edited file can never silently wipe one program.
+        // Unknown sections are rejected too: silently dropping a
+        // section the user believes was restored is worse than
+        // refusing the file.
+        let allowedSections = Set(ProgramKind.allCases.map(\.rawValue))
+        guard programs.keys.allSatisfy({ allowedSections.contains($0) }) else {
+            throw NSError(
+                domain: "RaadTeacher",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "النسخة الاحتياطية فيها قسم غير معروف، فلم تُستبدل بياناتك."]
+            )
+        }
         var imported: [String: [String: String]] = [:]
         for kind in ProgramKind.allCases {
             guard let raw = programs[kind.rawValue] as? [String: Any] else {
@@ -632,6 +778,7 @@ final class AppStore: ObservableObject {
                 )
             }
             var values: [String: String] = [:]
+            var storageUnits = 0
             for (key, value) in raw {
                 guard let text = value as? String else {
                     throw NSError(
@@ -640,11 +787,74 @@ final class AppStore: ObservableObject {
                         userInfo: [NSLocalizedDescriptionKey: "النسخة الاحتياطية تالفة: قيمة غير نصية في قسم \(kind.title)."]
                     )
                 }
+                storageUnits += key.utf16.count + text.utf16.count
                 values[key] = text
+            }
+            // Same cap the bridge enforces live: importing more
+            // than the program may hold would leave it unable to
+            // save anything new. Checked here, before any data is
+            // touched, and rejected whole.
+            guard storageUnits <= maxProgramStorageUnits else {
+                throw NSError(
+                    domain: "RaadTeacher",
+                    code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: "قسم \(kind.title) في النسخة أكبر من حد التخزين في التطبيق، فلم تُستبدل بياناتك."]
+                )
             }
             imported[kind.rawValue] = values
         }
         return imported
+    }
+
+    /// Whether a stored value carries no real content: blank,
+    /// "null", or a JSON container/string that is empty all the
+    /// way down ("{}", "[]", "[{}]", "\"\""). "0" and "false" are
+    /// content. Used only to decide what must be preserved or
+    /// refused — never to delete anything by itself.
+    nonisolated private static func isSemanticallyEmptyValue(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "null" { return true }
+        guard let first = trimmed.first, "[{\"".contains(first),
+              let data = trimmed.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(
+                  with: data, options: [.allowFragments]
+              ) else {
+            return false
+        }
+        return isSemanticallyEmptyJSON(object)
+    }
+
+    nonisolated private static func isSemanticallyEmptyJSON(_ object: Any) -> Bool {
+        switch object {
+        case is NSNull:
+            return true
+        case let text as String:
+            return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case let array as [Any]:
+            return array.allSatisfy(isSemanticallyEmptyJSON)
+        case let dict as [String: Any]:
+            return dict.values.allSatisfy(isSemanticallyEmptyJSON)
+        default:
+            return false
+        }
+    }
+
+    /// Whether both programs together hold no real content. The
+    /// publish key never counts: a state with only the key has
+    /// nothing a backup could preserve (backups strip the key).
+    nonisolated private static func isSemanticallyEmpty(
+        _ snapshots: [String: [String: String]]
+    ) -> Bool {
+        for (program, values) in snapshots {
+            for (key, value) in values {
+                if program == ProgramKind.generator.rawValue,
+                   key == publishKeyStorageKey {
+                    continue
+                }
+                if !isSemanticallyEmptyValue(value) { return false }
+            }
+        }
+        return true
     }
 
     /// Returns whether the alert was actually presented, so a
@@ -652,10 +862,14 @@ final class AppStore: ObservableObject {
     /// on the next failure instead of being marked as shown.
     @discardableResult
     func showAlert(title: String, message: String) -> Bool {
-        // Presenting on top of another alert fails silently in UIKit;
-        // drop this one instead of pretending it was shown.
+        // Presenting on top of another alert (or a share sheet /
+        // file picker) fails silently in UIKit; drop this one
+        // instead of pretending it was shown, so callers that
+        // retry (save-failure alerts) are not marked as shown.
         guard let presenter = Self.topViewController(),
-              !(presenter is UIAlertController) else { return false }
+              !(presenter is UIAlertController),
+              !(presenter is UIActivityViewController),
+              !(presenter is UIDocumentPickerViewController) else { return false }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "حسنًا", style: .default))
         presenter.present(alert, animated: true)
@@ -663,8 +877,14 @@ final class AppStore: ObservableObject {
     }
 
     /// Save failures must never be silent: the teacher would keep
-    /// typing grades that vanish on close. Alert once per episode.
+    /// typing grades that vanish on close. The banner stays up
+    /// for the whole episode (cleared by the next success); the
+    /// interrupting alert still fires only once per episode, and
+    /// is re-armed if it could not be presented.
     private func reportPersistFailure(_ error: Error) {
+        let banner =
+            "تعذر حفظ البيانات: آخر التغييرات قد لا تبقى بعد إغلاق التطبيق. حرّر مساحة في الهاتف ثم عدّل أي خانة لإعادة الحفظ."
+        if persistFailureMessage != banner { persistFailureMessage = banner }
         guard !persistErrorAlertShown else { return }
         if showAlert(
             title: "تعذر حفظ البيانات",
@@ -675,6 +895,9 @@ final class AppStore: ObservableObject {
     }
 
     private func reportDocumentsBackupFailure(_ error: Error) {
+        let banner =
+            "تعذرت النسخة الاحتياطية التلقائية: نسخة الملفات لم تُحدَّث. حرّر مساحة في الهاتف، وصدّر نسخة يدويًا من الرئيسية احتياطًا."
+        if documentsBackupFailureMessage != banner { documentsBackupFailureMessage = banner }
         guard !documentsBackupErrorAlertShown else { return }
         if showAlert(
             title: "تعذرت النسخة الاحتياطية التلقائية",
@@ -733,7 +956,9 @@ final class AppStore: ObservableObject {
     nonisolated private static func preservePreImportState(
         from snapshots: [String: [String: String]]
     ) throws {
-        guard snapshots.values.contains(where: { !$0.isEmpty }) else { return }
+        // Nothing real to preserve (a publish key alone does not
+        // count; backups strip it anyway).
+        guard !isSemanticallyEmpty(snapshots) else { return }
         guard let documents = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask
         ).first else {
@@ -893,6 +1118,8 @@ final class AppStore: ObservableObject {
         let main = snapshotsURL
         let backup = snapshotsBackupURL
         persistWorkItem?.cancel()
+        persistGeneration += 1
+        let generation = persistGeneration
         let cache = snapshotCache
         let work = DispatchWorkItem { [weak self] in
             let result = Result { () throws -> Void in
@@ -906,10 +1133,11 @@ final class AppStore: ObservableObject {
             cache.update(from: captured)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { return }
+                    guard let self, generation == self.persistGeneration else { return }
                     switch result {
                     case .success:
                         self.persistErrorAlertShown = false
+                        if self.persistFailureMessage != nil { self.persistFailureMessage = nil }
                     case .failure(let error):
                         self.reportPersistFailure(error)
                     }
@@ -922,9 +1150,13 @@ final class AppStore: ObservableObject {
 
     /// Synchronous write of the latest state; called when the app leaves
     /// the foreground, on import, and before web-view recovery.
-    func flushPersist() {
+    /// Returns whether the write landed, so import can roll back
+    /// and the publish-key clear can report honestly.
+    @discardableResult
+    func flushPersist() -> Bool {
         persistWorkItem?.cancel()
         persistWorkItem = nil
+        persistGeneration += 1
         let captured = snapshots
         let main = snapshotsURL
         let backup = snapshotsBackupURL
@@ -943,9 +1175,11 @@ final class AppStore: ObservableObject {
         }
         if let failure {
             reportPersistFailure(failure)
-        } else {
-            persistErrorAlertShown = false
+            return false
         }
+        persistErrorAlertShown = false
+        if persistFailureMessage != nil { persistFailureMessage = nil }
+        return true
     }
 
     /// Writes the newest state to the main file, then mirrors it to
@@ -1030,6 +1264,7 @@ final class AppStore: ObservableObject {
                     switch result {
                     case .success:
                         self.documentsBackupErrorAlertShown = false
+                        if self.documentsBackupFailureMessage != nil { self.documentsBackupFailureMessage = nil }
                     case .failure(let error):
                         self.reportDocumentsBackupFailure(error)
                     }
@@ -1070,7 +1305,7 @@ final class AppStore: ObservableObject {
         // the overwrite if that preservation fails. An intentional
         // clear still updates the main backup to empty afterwards.
         var preservedExistingForEmpty = false
-        if !snapshots.values.contains(where: { !$0.isEmpty }),
+        if isSemanticallyEmpty(snapshots),
            FileManager.default.fileExists(atPath: url.path) {
             let existingData = try Data(contentsOf: url)
             if backupDataHasContent(existingData) {
@@ -1136,17 +1371,26 @@ final class AppStore: ObservableObject {
     /// Whether an existing Documents backup actually holds program
     /// data. A corrupt file returns false so it never replaces a
     /// good previous copy; the main write then proceeds and the
-    /// daily/previous copies remain the recovery path.
+    /// daily/previous copies remain the recovery path. Semantically
+    /// empty values ("{}", "[]", …) are not content either: such a
+    /// file must not displace a previous copy that has real data.
     nonisolated private static func backupDataHasContent(_ data: Data) -> Bool {
         guard let object = try? JSONSerialization.jsonObject(with: data)
                 as? [String: Any],
               let programs = object["programs"] as? [String: Any] else {
             return false
         }
-        return programs.values.contains { raw in
+        var state: [String: [String: String]] = [:]
+        for (program, raw) in programs {
             guard let values = raw as? [String: Any] else { return false }
-            return !values.isEmpty
+            var strings: [String: String] = [:]
+            for (key, value) in values {
+                guard let text = value as? String else { return false }
+                strings[key] = text
+            }
+            state[program] = strings
         }
+        return !isSemanticallyEmpty(state)
     }
 }
 
