@@ -1,0 +1,54 @@
+{
+  "dependencies": {
+    "@hatch/space-sdk": "file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz",
+    "@tanstack/react-query": "5.100.10",
+    "drizzle-orm": "0.45.2",
+    "html2canvas": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/7cf53a047369b32221afccb23294cb2f101b91a2bc02b20172664846204b8838637aabd7a256849831a610b16e5fd238c4371a28a70997e4ca64baabb816e658.tgz",
+    "jspdf": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/75cea843ccb7eeb45c1e7df5eace27833fe73a36b22c5fc5171045e15f736a640a46a5f1ca21f5cda82409d92d75686da1021de4adb4c6dd6507dd17ce407e85.tgz",
+    "lucide-react": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/4e6d6dc49d8e9329821a4bf0a07b77dd8d89a4de71b9c56ad6c94772013a2e4d168c37e380a5a8af909d54447c53a0ef71f33087833c5f19a94e2cb37e67c361.tgz",
+    "react": "19.2.5",
+    "react-dom": "19.2.5",
+    "recharts": "2.15.3",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "tailwindcss": "4.1.13",
+    "tailwindcss-safe-area": "1.3.0",
+    "typescript": "5.6.3"
+  },
+  "name": "hatch-ts-space-lkht-lywmy-wlsnwy",
+  "overrides": {
+    "@types/pako": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/5560c26eb2de55724cf5f8a162875c2e222fd24bbe02539afd34354af60e681bb2ad22a011cae8f792c9c88b09e2f4a8e815c8c4e2b188901ab74e029924fd17.tgz",
+    "@types/raf": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/738600bcc79d6cf679b44cb1cd074ca0e861278443deb9e06487700b6fea0cddddec9a44841e9f88144a558d6583907b5a4fae3c18e7e5fdfd8f5ff6318d683b.tgz",
+    "@types/trusted-types": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/49c68f767d5d41cce06e5d101537933a65471542eddfde17260390368c95859eabdaf2e730b25f04f779dd2079d93ff71b7e95235fe0d8c65a5f47300ee5ec7f.tgz",
+    "base64-arraybuffer": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/237ca5e2bf500796516375ee25510f7dcd978593ba6307853c8f94a2f0339fef3f85bde827a967cac6857235699023df5561540efa19f249950cfed6c91b58b5.tgz",
+    "canvg": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/e4e37eabb8c24e0329f5c8e9bb8268e976ef7d8c120763b0de4cc729f23225f68200e1cb6dd28f42a18a81f103fd1e41fb74c515f7bca5e81803e6f8db7491c8.tgz",
+    "core-js": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/9a520c1aa7755f1cdb7482731189e18f957fcf8722c99e15e31b30d77cf664836abe2b844fae973c672ab14216778a5cbbb0c873d02bfe9f62c1957a3cd0ef88.tgz",
+    "css-line-break": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/14770a14265c0216b72f07d50610906d6da708d6e46579fb29550972c4f9fcff1899fb158dad0530f26bd01f74de3fc4ebd1d4a612a257d89002b5fc483600e3.tgz",
+    "dompurify": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/46fac9b82ebabeb8688fea97eca24233c6f8f37d566246afd0d6a4459867013dbcdc22016137e5f3bc0092a3baafd38f2890e868d70c7b13504480d6f786b33a.tgz",
+    "fast-png": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/900a99ab54e58018d970baf999c37a34fe51bf85767f6db3d3473783cbd1af091caa37abc7b04484f6ce9d608fa9a1d49765d6401250bce4ff15085d313ed7fd.tgz",
+    "fflate": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/df5ccb8ce79426ab0fbc56de1f8d87b496d6b03d72ba8aa6c7caa406bdf8ac2ec56d66cdf11f30745c9da172dc4f6cccf8b8ce757671510e9eee572e6f9beea1.tgz",
+    "iobuffer": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/0d179b396baa0efc6e9df90d24095cdc8cd620f0f9c55c7050d6c7afbc4a07c13a68b27120f7cd5f70a83098217058e9bfa45642cadc25b821b44c123e826a30.tgz",
+    "pako": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/cc9aba44fff9abe4ced8ea45577147ce53e71639a46fb35cf7d6b948d8c913ebaefcf9290a1b3e3486524b36c1a03fba9238884978df61dc23d59450f35773ff.tgz",
+    "performance-now": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/ec40079722c7239e9510874ae7bbb01dd1ca21a0066e75cf8b0d3259b6ab41938a68aa6f508816d2359154b89ab6733e5d7952c2c6a72011ff87318c26e94ca3.tgz",
+    "raf": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/4aae025b8421c0e1c4f2e727e89df832ab5909e5853f66904a6ae5ae8620a805753e34ad221257c58b9381421f90493bcd32e39888cb994e6af9f6c3d4d9ce24.tgz",
+    "regenerator-runtime": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/918d40655af645afadfa9895689e20c5a15a45e6551f8d0028da3b5025fa5be744c01a3fda8649cea7ee375a8bab5a0be39a39e9c3da4d710bc2b4e1f05a6082.tgz",
+    "rgbcolor": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/f5a64b22b851683f7bb20561b49396e9c90e121ebf1a7bd0b5d54d7dd67ab3aefedff5f02d2f6505c418cc4121615794a3037ba51ccc2ecc8684ada2ff1bd66f.tgz",
+    "stackblur-canvas": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/c9fece10da36dc0189841ae21b1d108af63924fe98d476ebac323a58bb7a0b96ae6195e542b85ea18f210f889b7a414acf51ce7c4e3c5b0f24316327243ff371.tgz",
+    "svg-pathdata": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/aac8de7aae588c167978c745b946b8668b0c2f182be5167e17e6353ab0e1b8e08422744c037c7be17741b60809723f6439e227cf4584f8b8023c391916505827.tgz",
+    "text-segmentation": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/88e88f528fc11a767afb9e0eb16c5989d182b1d53c61b1383d2a5d3e29e9ec378cb5424d241a09fe8b944932631e48752a7b476a5b4797f803b36142e22e7e37.tgz",
+    "utrie": "file:/home/hatch/workspace/space-deps/lkht-lywmy-wlsnwy/d4c2dae68b9988e990cd46e36eef559a32f39f540b5c1870a546bb91d2d440af8a439280f48d6f9395386077bf5f60a1ecf62725f5ae593f956eec5b1b096387.tgz"
+  },
+  "packageManager": "bun@1.3.10",
+  "private": true,
+  "scripts": {
+    "build": "bun run build:server && bun run build:client",
+    "build:client": "bun ./client/build.mjs",
+    "build:server": "cd server && bun build ./src/actions.ts --target=bun --outfile=./dist/actions.js",
+    "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json"
+  },
+  "type": "module"
+}

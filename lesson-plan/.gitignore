@@ -1,0 +1,25 @@
+# بيانات البرنامج الشغّال: ما تدخل المستودع أبدًا
+app.db
+app.db-shm
+app.db-wal
+*.db
+*.sqlite
+blobs/
+
+# أسرار
+.env
+.env.*
+*.pem
+*.key
+
+# نواتج بناء وفحص
+node_modules/
+.space-build/
+.space-build-cvm/
+client/dist/
+client/dist-cvm/
+server/dist/
+audits/
+.harness/
+.bun-cache/
+*.tsbuildinfo
