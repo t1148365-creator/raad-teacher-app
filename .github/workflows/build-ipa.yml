@@ -22,6 +22,10 @@ jobs:
           base64 -D -i RaadTeacher/Resources/sijilli.html.gz.b64 -o /tmp/sijilli.html.gz
           gunzip -c /tmp/sijilli.html.gz > RaadTeacher/Resources/sijilli.html
           rm RaadTeacher/Resources/generator.html.gz.b64 RaadTeacher/Resources/sijilli.html.gz.b64
+          test -s RaadTeacher/Resources/generator.html
+          test -s RaadTeacher/Resources/sijilli.html
+          grep -qi '</html>' RaadTeacher/Resources/generator.html
+          grep -qi '</html>' RaadTeacher/Resources/sijilli.html
           ls -lh RaadTeacher/Resources/
 
       - name: Generate app icon
@@ -86,14 +90,14 @@ jobs:
           test -f "$APP_PATH/sijilli.html"
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -r RaadTeacher-1.0.1-unsigned.ipa Payload
-          ls -lh RaadTeacher-1.0.1-unsigned.ipa
+          zip -r RaadTeacher-1.0.2-unsigned.ipa Payload
+          ls -lh RaadTeacher-1.0.2-unsigned.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: RaadTeacher-ipa
-          path: RaadTeacher-1.0.1-unsigned.ipa
+          path: RaadTeacher-1.0.2-unsigned.ipa
           if-no-files-found: error
 
       - name: Publish private release
@@ -101,8 +105,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0.1 >/dev/null 2>&1 || gh release create v1.0.1 --title "RaadTeacher 1.0.1" --notes "Private AltStore build for Raad."
-          gh release upload v1.0.1 RaadTeacher-1.0.1-unsigned.ipa --clobber
+          gh release view v1.0.2 >/dev/null 2>&1 || gh release create v1.0.2 --title "RaadTeacher 1.0.2" --notes "Private AltStore build for Raad."
+          gh release upload v1.0.2 RaadTeacher-1.0.2-unsigned.ipa --clobber
 
       - name: Record build status
         if: always()
