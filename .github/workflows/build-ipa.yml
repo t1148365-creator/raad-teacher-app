@@ -32,6 +32,16 @@ jobs:
           test -s RaadTeacher/Resources/sijilli.html
           grep -qi '</html>' RaadTeacher/Resources/generator.html
           grep -qi '</html>' RaadTeacher/Resources/sijilli.html
+          # 1.0.13 sync guards: Sijilli 1.2.2 with both publish
+          # buttons, the generator on the native localStorage the
+          # bridge provides (never the browser preview's object),
+          # and no credential baked into either program.
+          grep -q 'الإصدار 1.2.2' RaadTeacher/Resources/sijilli.html
+          grep -q 'btn-telegram-publish' RaadTeacher/Resources/sijilli.html
+          grep -q 'مشاركة (واتساب وغيره)' RaadTeacher/Resources/sijilli.html
+          grep -q 'localStorage.getItem' RaadTeacher/Resources/generator.html
+          ! grep -q '__raadStorage' RaadTeacher/Resources/generator.html
+          ! grep -qE '[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}' RaadTeacher/Resources/generator.html RaadTeacher/Resources/sijilli.html
           ls -lh RaadTeacher/Resources/
 
       - name: Generate app icon
@@ -94,21 +104,61 @@ jobs:
           APP_PATH="build/Build/Products/Release-iphoneos/RaadTeacher.app"
           test -f "$APP_PATH/generator.html"
           test -f "$APP_PATH/sijilli.html"
-          test "$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")" = "1.0.12"
-          test "$(plutil -extract CFBundleVersion raw "$APP_PATH/Info.plist")" = "13"
+          test "$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")" = "1.0.13"
+          test "$(plutil -extract CFBundleVersion raw "$APP_PATH/Info.plist")" = "14"
           test "$(plutil -extract CFBundleIdentifier raw "$APP_PATH/Info.plist")" = "com.raad.teacher"
           plutil -extract NSCameraUsageDescription raw "$APP_PATH/Info.plist" >/dev/null
           plutil -extract NSPhotoLibraryUsageDescription raw "$APP_PATH/Info.plist" >/dev/null
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -r RaadTeacher-1.0.12-unsigned.ipa Payload
-          ls -lh RaadTeacher-1.0.12-unsigned.ipa
+          zip -r RaadTeacher-1.0.13-unsigned.ipa Payload
+          ls -lh RaadTeacher-1.0.13-unsigned.ipa
+
+      - name: Verify IPA contents
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, plistlib, re, zipfile
+          z = zipfile.ZipFile("RaadTeacher-1.0.13-unsigned.ipa")
+          names = z.namelist()
+          lines = []
+          def check(label, ok, detail=""):
+              lines.append(f"{'PASS' if ok else 'FAIL'} {label} {detail}".strip())
+              assert ok, label
+          app = "Payload/RaadTeacher.app/"
+          for name in ["generator.html", "sijilli.html", "Info.plist", "RaadTeacher"]:
+              check(f"contains {name}", app + name in names)
+          check("no base64 resources shipped", not any(n.endswith(".b64") for n in names))
+          info = plistlib.loads(z.read(app + "Info.plist"))
+          check("version", info.get("CFBundleShortVersionString") == "1.0.13", info.get("CFBundleShortVersionString"))
+          check("build", info.get("CFBundleVersion") == "14", info.get("CFBundleVersion"))
+          check("bundle id", info.get("CFBundleIdentifier") == "com.raad.teacher")
+          for name in ["generator.html", "sijilli.html"]:
+              inside = z.read(app + name)
+              source = open(f"RaadTeacher/Resources/{name}", "rb").read()
+              check(f"{name} matches synced source", inside == source,
+                    f"{len(inside)} bytes md5={hashlib.md5(inside).hexdigest()}")
+          gen = z.read(app + "generator.html").decode("utf-8")
+          sij = z.read(app + "sijilli.html").decode("utf-8")
+          bank = json.loads(re.search(r'window\.__BIOLOGY_STANDALONE__=(\{.*?\});?\s*</script>', gen, re.S).group(1))
+          q = bank["questions"]
+          check("question bank", len(q) == 5935, str(len(q)))
+          check("zero unsolved", sum(1 for x in q if x.get("needsAnswer")) == 0
+                and sum(1 for x in q if not str(x.get("a") or "").strip()) == 0)
+          check("sijilli 1.2.2 buttons", "btn-telegram-publish" in sij and "مشاركة (واتساب وغيره)" in sij)
+          check("no bot token", not re.search(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}", gen + sij))
+          check("sijilli ships empty", '"classes"' in sij and "removeItem(\"sijilli-portable-v1\")" not in sij)
+          lines.append(f"IPA entries: {len(names)}")
+          open("ipa-report.txt", "w").write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
+          shasum -a 256 RaadTeacher-1.0.13-unsigned.ipa >> ipa-report.txt
+          wc -c RaadTeacher-1.0.13-unsigned.ipa >> ipa-report.txt
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: RaadTeacher-ipa
-          path: RaadTeacher-1.0.12-unsigned.ipa
+          path: RaadTeacher-1.0.13-unsigned.ipa
           if-no-files-found: error
 
       - name: Publish private release
@@ -116,8 +166,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0.12 >/dev/null 2>&1 || gh release create v1.0.12 --title "RaadTeacher 1.0.12" --notes "Private AltStore build for Raad."
-          gh release upload v1.0.12 RaadTeacher-1.0.12-unsigned.ipa --clobber
+          gh release view v1.0.13 >/dev/null 2>&1 || gh release create v1.0.13 --title "RaadTeacher 1.0.13" --notes "Private AltStore build for Raad."
+          gh release upload v1.0.13 RaadTeacher-1.0.13-unsigned.ipa --clobber
 
       - name: Record build status
         if: always()
@@ -129,12 +179,28 @@ jobs:
             echo "- Commit: ${{ github.sha }}"
             echo "- Job status: ${{ job.status }}"
             echo
+            echo "## IPA verification"
+            echo
+            echo '```text'
+            cat ipa-report.txt 2>/dev/null || echo "No IPA report (build did not reach packaging)"
+            echo '```'
+            echo
             echo '```text'
             tail -n 200 build.log 2>/dev/null || echo "No build log"
             echo '```'
           } > BUILD_STATUS.md
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The IPA also lands in dist/ so Muse can fetch the exact
+          # built file back through the repository and verify it
+          # locally; the release asset alone is not reachable from
+          # the connector. Private repository, same contents as the
+          # release.
+          if [ -f RaadTeacher-1.0.13-unsigned.ipa ]; then
+            mkdir -p dist
+            cp RaadTeacher-1.0.13-unsigned.ipa dist/
+            git add dist/RaadTeacher-1.0.13-unsigned.ipa
+          fi
           git add BUILD_STATUS.md
           git commit -m "[skip ci] Record build status" || exit 0
           git pull --rebase origin main && git push || true
