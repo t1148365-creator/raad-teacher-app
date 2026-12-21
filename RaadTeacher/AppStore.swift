@@ -79,14 +79,28 @@ final class AppStore: ObservableObject {
     private var activeShareBox: ShareCompletionBox?
     private var activeShareCleanup: (() -> Void)?
 
-    /// The generator stores its telegram publish access key in
-    /// localStorage under this name. It is a credential, so it stays
-    /// in the native snapshot on this device but is stripped from
-    /// every backup file that can be shared or browsed in Files.
-    private static let publishKeyStorageKey = "raad-telegram-publish-key"
+    /// Both programs publish to raad's own Cloudflare worker with
+    /// the same telegram access key, stored in localStorage under
+    /// this name (the generator since 1.3.3, Sijilli since 1.2.2).
+    /// It is one credential for one device, so the shell keeps the
+    /// two snapshots in step instead of letting each program hold
+    /// its own copy: entered once in either program it works in
+    /// both, a 401 in either clears both, and the home-screen clear
+    /// really clears it. It stays in the native snapshots on this
+    /// device but is stripped from every backup file that can be
+    /// shared or browsed in Files. The key itself never ships in
+    /// the app; raad enters it on the device.
+    static let publishKeyStorageKey = "raad-telegram-publish-key"
 
     init() {
         loadSnapshots()
+        // An upgrade from a build where only the generator could
+        // publish leaves the key in one snapshot; mirror it before
+        // the cache warms, so the first Sijilli publish does not ask
+        // for a key that is already on this device.
+        if reconcilePublishKey() {
+            persistSnapshots()
+        }
         publishKeySaved = Self.hasPublishKey(in: snapshots)
         // Warm the snapshot cache off the main thread; opening a
         // program before this lands falls back to computing once.
@@ -257,6 +271,9 @@ final class AppStore: ObservableObject {
         var values = snapshots[program] ?? [:]
         values[key] = value
         snapshots[program] = values
+        if key == Self.publishKeyStorageKey {
+            mirrorPublishKey(value, from: program)
+        }
         refreshPublishKeySaved()
         persistSnapshots()
         scheduleDocumentsBackup()
@@ -266,9 +283,91 @@ final class AppStore: ObservableObject {
         var values = snapshots[program] ?? [:]
         values.removeValue(forKey: key)
         snapshots[program] = values
+        if key == Self.publishKeyStorageKey {
+            // The worker refused this key (or raad cleared it): the
+            // other program must not keep publishing with it, or
+            // re-save it over the removal on its next write.
+            mirrorPublishKey(nil, from: program)
+        }
         refreshPublishKeySaved()
         persistSnapshots()
         scheduleDocumentsBackup()
+    }
+
+    /// Puts the same publish key (or its absence) into the other
+    /// program's snapshot and into its live page when one is open.
+    /// Only a real difference is pushed, so the page's own bridge
+    /// message for the pushed write finds both sides already equal
+    /// and the mirroring stops instead of ping-ponging.
+    private func mirrorPublishKey(_ value: String?, from program: String) {
+        for kind in ProgramKind.allCases where kind.rawValue != program {
+            let current = snapshots[kind.rawValue]?[Self.publishKeyStorageKey]
+            guard current != value else { continue }
+            var values = snapshots[kind.rawValue] ?? [:]
+            if let value {
+                values[Self.publishKeyStorageKey] = value
+            } else {
+                values.removeValue(forKey: Self.publishKeyStorageKey)
+            }
+            snapshots[kind.rawValue] = values
+            pushPublishKey(to: kind)
+        }
+    }
+
+    /// Hands a live page the publish key the snapshots hold now.
+    /// Called when the other program saves or loses the key, and
+    /// again when a page finishes loading, because a web view
+    /// created moments earlier can carry a snapshot captured
+    /// before the key landed. The value travels base64, never as
+    /// script text, and it is never logged.
+    func pushPublishKey(to kind: ProgramKind) {
+        guard let webView = webViews[kind] else { return }
+        let key = Self.publishKeyStorageKey
+        if let value = snapshots[kind.rawValue]?[key], !value.isEmpty {
+            let encoded = Data(value.utf8).base64EncodedString()
+            webView.evaluateJavaScript(
+                "try { var raw = atob(\"\(encoded)\"); var bytes = new Uint8Array(raw.length); "
+                + "for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i); "
+                + "var value = new TextDecoder(\"utf-8\").decode(bytes); "
+                + "if (localStorage.getItem(\"\(key)\") !== value) localStorage.setItem(\"\(key)\", value); } catch (e) {}"
+            )
+        } else {
+            webView.evaluateJavaScript(
+                "try { if (localStorage.getItem(\"\(key)\") !== null) localStorage.removeItem(\"\(key)\"); } catch (e) {}"
+            )
+        }
+    }
+
+    /// One key for both programs after loading. The generator wins
+    /// a disagreement: until 1.0.13 it was the only program that
+    /// could hold a key, so its copy is the one raad actually used.
+    /// Returns whether anything changed.
+    private func reconcilePublishKey() -> Bool {
+        func usable(_ value: String?) -> String? {
+            guard let value,
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return nil }
+            return value
+        }
+        let key = Self.publishKeyStorageKey
+        let chosen = usable(snapshots[ProgramKind.generator.rawValue]?[key])
+            ?? usable(snapshots[ProgramKind.sijilli.rawValue]?[key])
+        var changed = false
+        for kind in ProgramKind.allCases {
+            guard snapshots[kind.rawValue]?[key] != chosen else { continue }
+            // Do not invent a section for a program never opened
+            // just to hold nothing.
+            if chosen == nil, snapshots[kind.rawValue] == nil { continue }
+            var values = snapshots[kind.rawValue] ?? [:]
+            if let chosen {
+                values[key] = chosen
+            } else {
+                values.removeValue(forKey: key)
+            }
+            snapshots[kind.rawValue] = values
+            changed = true
+        }
+        return changed
     }
 
     private func refreshPublishKeySaved() {
@@ -279,30 +378,38 @@ final class AppStore: ObservableObject {
         if saved != publishKeySaved { publishKeySaved = saved }
     }
 
-    /// A whitespace-only value is not a saved key.
+    /// A whitespace-only value is not a saved key. Either program
+    /// counts, even though mirroring keeps the two in step.
     nonisolated private static func hasPublishKey(
         in snapshots: [String: [String: String]]
     ) -> Bool {
-        let value = snapshots[ProgramKind.generator.rawValue]?[publishKeyStorageKey] ?? ""
-        return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ProgramKind.allCases.contains { kind in
+            let value = snapshots[kind.rawValue]?[publishKeyStorageKey] ?? ""
+            return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
     }
 
     /// Clears the publish key at raad's request from the home
     /// screen. Returns whether the clear was persisted; on failure
     /// the key is still gone from this session and the persistent
     /// save banner is up, but it may reappear after relaunch until
-    /// the clear is repeated. The generator web view is torn down
-    /// either way so its in-page copy cannot keep publishing (or
-    /// re-save the key) after the clear.
+    /// the clear is repeated. Both web views are torn down either
+    /// way so no in-page copy can keep publishing (or re-save the
+    /// key) after the clear; their data is in the snapshots, which
+    /// the flush above just wrote.
     @discardableResult
     func clearPublishKey() -> Bool {
         guard publishKeySaved else { return true }
-        snapshots[ProgramKind.generator.rawValue]?
-            .removeValue(forKey: Self.publishKeyStorageKey)
+        for kind in ProgramKind.allCases {
+            snapshots[kind.rawValue]?
+                .removeValue(forKey: Self.publishKeyStorageKey)
+        }
         refreshPublishKeySaved()
         let persisted = flushPersist()
         scheduleDocumentsBackup()
-        teardownWebView(kind: .generator)
+        for kind in ProgramKind.allCases {
+            teardownWebView(kind: kind)
+        }
         return persisted
     }
 
@@ -319,7 +426,12 @@ final class AppStore: ObservableObject {
                 try? Self.preservePreImportState(from: captured)
             }
         }
-        snapshots[program] = [:]
+        // A program clearing its own storage must not take the
+        // device's publish key with it; the bridge keeps it in the
+        // page the same way, and raad clears it from the home
+        // screen when he means to.
+        let keptKey = snapshots[program]?[Self.publishKeyStorageKey]
+        snapshots[program] = keptKey.map { [Self.publishKeyStorageKey: $0] } ?? [:]
         refreshPublishKeySaved()
         persistSnapshots()
         scheduleDocumentsBackup()
@@ -632,11 +744,17 @@ final class AppStore: ObservableObject {
         // Backups deliberately exclude the telegram publish key (see
         // combinedBackupData), so keep the key already on this device
         // instead of forcing it to be re-entered after every import.
-        // A hand-crafted backup must not plant a publish key either:
-        // drop any key in the file, then restore this device's own.
-        imported[ProgramKind.generator.rawValue]?.removeValue(forKey: Self.publishKeyStorageKey)
-        if let existingKey = snapshots[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] {
-            imported[ProgramKind.generator.rawValue]?[Self.publishKeyStorageKey] = existingKey
+        // A hand-crafted backup must not plant a publish key either,
+        // in either program: drop any key in the file, then restore
+        // this device's own into both.
+        let existingKey = [ProgramKind.generator, .sijilli]
+            .compactMap { snapshots[$0.rawValue]?[Self.publishKeyStorageKey] }
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        for kind in ProgramKind.allCases {
+            imported[kind.rawValue]?.removeValue(forKey: Self.publishKeyStorageKey)
+            if let existingKey {
+                imported[kind.rawValue]?[Self.publishKeyStorageKey] = existingKey
+            }
         }
         // Apply and persist as one step. If the persist fails, roll
         // the in-memory state back to the pre-import state and
@@ -845,10 +963,9 @@ final class AppStore: ObservableObject {
     nonisolated private static func isSemanticallyEmpty(
         _ snapshots: [String: [String: String]]
     ) -> Bool {
-        for (program, values) in snapshots {
+        for (_, values) in snapshots {
             for (key, value) in values {
-                if program == ProgramKind.generator.rawValue,
-                   key == publishKeyStorageKey {
+                if key == publishKeyStorageKey {
                     continue
                 }
                 if !isSemanticallyEmptyValue(value) { return false }

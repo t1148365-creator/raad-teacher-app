@@ -452,6 +452,17 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === self.webView,
+           webView.url?.scheme?.lowercased() == "raadteacher",
+           webView.url?.path == localPagePath {
+            // The snapshot this page started with was captured when
+            // the web view was created; a publish key the other
+            // program saved (or lost) in the moments since must not
+            // leave this page asking for a key that is on the device,
+            // or publishing with one the worker already refused.
+            store?.pushPublishKey(to: kind)
+            return
+        }
         guard webView === printWebView, !printSheetPresented else { return }
         printSheetPresented = true
         presentPrint(formatter: webView.viewPrintFormatter()) { [weak self] _ in
@@ -712,11 +723,18 @@ enum BridgeScript {
             var total = 0;
             Object.keys(data).forEach(function(k) { total += k.length + data[k].length; });
             var LIMIT = \(AppStore.maxProgramStorageUnits);
+            // The device's telegram publish key, the same name the
+            // native side mirrors between both programs. It is exempt
+            // from the quota and survives a program clearing its own
+            // storage: a full register must never be the reason the
+            // key is asked for on every publish, which is exactly the
+            // failure the preview hit before its shell owned the key.
+            var EXEMPT = "\(AppStore.publishKeyStorageKey)";
             function setValue(key, value) {
               var old = Object.prototype.hasOwnProperty.call(data, key)
                 ? key.length + data[key].length : 0;
               var next = total - old + key.length + value.length;
-              if (persistent && next > LIMIT && next > total) {
+              if (persistent && key !== EXEMPT && next > LIMIT && next > total) {
                 var err = new Error("Storage quota exceeded");
                 err.name = "QuotaExceededError";
                 throw err;
@@ -749,8 +767,14 @@ enum BridgeScript {
                 removeValue(String(key));
               },
               clear: function() {
+                var kept = persistent && Object.prototype.hasOwnProperty.call(data, EXEMPT)
+                  ? data[EXEMPT] : null;
                 Object.keys(data).forEach(function(key) { delete data[key]; });
                 total = 0;
+                if (kept !== null) {
+                  data[EXEMPT] = kept;
+                  total = EXEMPT.length + kept.length;
+                }
                 if (persistent) post({type: "storage-clear"});
               }
             };
@@ -958,7 +982,28 @@ enum BridgeScript {
             };
             Object.defineProperty(navigator, "clipboard", {value: clipboard, configurable: true});
           } catch (e) {}
+
+          \(program == ProgramKind.generator.rawValue ? BridgeScript.hideInstallBanner : "")
         })();
         """
     }
+
+    /// The generator's install banner talks about adding a link to
+    /// the home screen from Safari, which is dead text inside the
+    /// app itself. The preview shell hides it the same way; the
+    /// program file stays untouched. A style rule rather than a DOM
+    /// removal, so it holds whenever React renders the section.
+    private static let hideInstallBanner = """
+    try {
+      var addStyle = function() {
+        var parent = document.head || document.documentElement;
+        if (!parent) return false;
+        var style = document.createElement("style");
+        style.textContent = 'section[aria-label="تثبيت البرنامج على الشاشة الرئيسية"]{display:none!important}';
+        parent.appendChild(style);
+        return true;
+      };
+      if (!addStyle()) document.addEventListener("DOMContentLoaded", addStyle);
+    } catch (e) {}
+    """
 }

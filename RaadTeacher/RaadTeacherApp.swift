@@ -8,7 +8,7 @@ import WebKit
 /// version must match MARKETING_VERSION in project.yml; each
 /// program carries its own version, shown next to its own name.
 enum AppVersion {
-    static let app = "1.0.12"
+    static let app = "1.0.13"
 }
 
 extension Color {
@@ -52,8 +52,8 @@ enum ProgramKind: String, CaseIterable, Identifiable {
     /// it is never confused with the app version.
     var version: String {
         switch self {
-        case .sijilli: return "1.2.0"
-        case .generator: return "1.3.3"
+        case .sijilli: return "1.2.2"
+        case .generator: return "1.3.4"
         }
     }
 
@@ -322,7 +322,7 @@ struct ContentView: View {
                         .accessibilityLabel(store.publishKeySaved
                                             ? "رمز نشر تيليغرام محفوظ على هذا الجهاز"
                                             : "رمز نشر تيليغرام غير محفوظ")
-                        Text("لا يظهر الرمز هنا ولا يدخل النسخ الاحتياطية. يُدخل من مولّد الأسئلة عند النشر، ويبقى محفوظًا بعد استيراد نسخة احتياطية.")
+                        Text("لا يظهر الرمز هنا ولا يدخل النسخ الاحتياطية. يُدخل مرة واحدة عند النشر من أيٍّ من البرنامجين، فيعمل في الاثنين ويبقى محفوظًا بعد استيراد نسخة احتياطية.")
                             .font(.subheadline)
                             .foregroundStyle(Color.primary.opacity(0.8))
                             .multilineTextAlignment(.center)
@@ -401,7 +401,7 @@ struct ContentView: View {
                 }
                 Button("إلغاء", role: .cancel) {}
             } message: {
-                Text("سيُطلب إدخال الرمز من جديد عند النشر من مولّد الأسئلة. بيانات البرنامجين لا تتأثر.")
+                Text("سيُطلب إدخال الرمز من جديد عند النشر من أيٍّ من البرنامجين. بيانات البرنامجين لا تتأثر.")
             }
         }
     }
