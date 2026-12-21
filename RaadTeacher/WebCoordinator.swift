@@ -154,49 +154,80 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
             reportShareResult(id: shareId, completed: false, aborted: false)
             return
         }
-        if files.count == 1,
-           let name = files[0]["name"] as? String,
-           let base64 = files[0]["base64"] as? String,
-           let data = Data(base64Encoded: base64) {
-            guard let store else { onComplete(false, false); return }
-            store.shareFile(data: data, filename: name, onComplete: onComplete)
+        // Base64 decoding and file writes happen off the main
+        // thread; only presenting the share sheet comes back here.
+        let payloads: [(name: String, base64: String)] = files.compactMap { file in
+            guard let name = file["name"] as? String,
+                  let base64 = file["base64"] as? String else { return nil }
+            return (name, base64)
+        }
+        guard payloads.count == files.count else {
+            onComplete(false, false)
+            return
+        }
+        if payloads.count == 1 {
+            let payload = payloads[0]
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let data = Data(base64Encoded: payload.base64)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, let data, let store = self.store else {
+                            onComplete(false, false)
+                            return
+                        }
+                        store.shareFile(data: data, filename: payload.name, onComplete: onComplete)
+                    }
+                }
+            }
             return
         }
 
-        var urls: [URL] = []
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("RaadTeacherShares", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for file in files {
-            guard let name = file["name"] as? String,
-                  let base64 = file["base64"] as? String,
-                  let data = Data(base64Encoded: base64) else { continue }
-            var url = directory.appendingPathComponent(AppStore.safeFilename(name))
-            var counter = 2
-            while FileManager.default.fileExists(atPath: url.path) {
-                let base = (AppStore.safeFilename(name) as NSString).deletingPathExtension
-                let ext = (AppStore.safeFilename(name) as NSString).pathExtension
-                let renamed = ext.isEmpty ? "\(base)-\(counter)" : "\(base)-\(counter).\(ext)"
-                url = directory.appendingPathComponent(renamed)
-                counter += 1
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let urls: [URL] = {
+                var collected: [URL] = []
+                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                for payload in payloads {
+                    guard let data = Data(base64Encoded: payload.base64) else { continue }
+                    var url = directory.appendingPathComponent(AppStore.safeFilename(payload.name))
+                    var counter = 2
+                    while FileManager.default.fileExists(atPath: url.path) {
+                        let base = (AppStore.safeFilename(payload.name) as NSString).deletingPathExtension
+                        let ext = (AppStore.safeFilename(payload.name) as NSString).pathExtension
+                        let renamed = ext.isEmpty ? "\(base)-\(counter)" : "\(base)-\(counter).\(ext)"
+                        url = directory.appendingPathComponent(renamed)
+                        counter += 1
+                    }
+                        if (try? data.write(to: url, options: .atomic)) != nil {
+                            collected.append(url)
+                        }
+                }
+                return collected
+            }()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else {
+                        try? FileManager.default.removeItem(at: directory)
+                        onComplete(false, false)
+                        return
+                    }
+                    if !urls.isEmpty, let store = self.store {
+                        store.share(items: urls, onComplete: onComplete) {
+                            try? FileManager.default.removeItem(at: directory)
+                        }
+                    } else {
+                        try? FileManager.default.removeItem(at: directory)
+                        // Never fail silently: the user tapped share
+                        // and must know nothing was shared.
+                        if shareId == nil {
+                            self.store?.showAlert(title: "تعذرت المشاركة", message: "لم يتم تجهيز الملف للمشاركة.")
+                        }
+                        self.reportShareResult(id: shareId, completed: false, aborted: false)
+                    }
+                }
             }
-            if (try? data.write(to: url, options: .atomic)) != nil {
-                urls.append(url)
-            }
-        }
-        if !urls.isEmpty, let store {
-            store.share(items: urls, onComplete: onComplete) {
-                try? FileManager.default.removeItem(at: directory)
-            }
-        } else {
-            try? FileManager.default.removeItem(at: directory)
-            // Never fail silently: the user tapped share and must
-            // know nothing was shared.
-            if shareId == nil {
-                store?.showAlert(title: "تعذرت المشاركة", message: "لم يتم تجهيز الملف للمشاركة.")
-            }
-            reportShareResult(id: shareId, completed: false, aborted: false)
         }
     }
 
@@ -220,7 +251,21 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         )
         hidden.navigationDelegate = self
         printWebView = hidden
-        hidden.loadHTMLString("<!doctype html>\n" + html, baseURL: nil)
+        // The summary HTML comes from the program page; it must not
+        // fetch anything. A strict CSP allows only inline styles
+        // and data:/blob: images, so no network request (and no
+        // grades leaking in a URL) can leave this hidden view.
+        let csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:; media-src data: blob:\">"
+        var document = html
+        if let headOpen = document.range(of: "<head", options: .caseInsensitive),
+           let headClose = document.range(
+               of: ">", range: headOpen.lowerBound..<document.endIndex
+           ) {
+            document.insert(contentsOf: csp, at: headClose.upperBound)
+        } else {
+            document = csp + document
+        }
+        hidden.loadHTMLString("<!doctype html>\n" + document, baseURL: nil)
     }
 
     private func presentPrint(
@@ -250,8 +295,16 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     ) {
         if webView === printWebView {
             // Hidden print rendering: JavaScript is disabled and the
-            // document is the program's own summary sheet.
-            decisionHandler(.allow)
+            // document is the program's own summary sheet. Only the
+            // initial local document (and in-page data:/blob: frames)
+            // may load; any web/file/local-scheme navigation from
+            // the summary HTML is refused.
+            let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
+            if ["about", "data", "blob"].contains(scheme) {
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+            }
             return
         }
         guard let url = navigationAction.request.url else {
@@ -577,14 +630,20 @@ enum BridgeScript {
           function makeStorage(data, persistent) {
             // Bound persistent storage so a backup of both programs
             // stays restorable and snapshot serialization stays
-            // survivable. Over the cap setItem throws
-            // QuotaExceededError exactly like real localStorage;
-            // both programs already catch that (the generator even
-            // retries with uploaded files stripped). Shrinking an
-            // already-oversize store is always allowed.
+            // survivable. The cap is per program in UTF-16 code
+            // units (JS string length); Arabic text is 2 bytes per
+            // unit in UTF-8, so two full programs serialize to
+            // roughly 200 MB, under the 256 MB import limit with
+            // headroom for JSON escaping. (At the old 100M cap a
+            // backup could exceed what import accepts.) Over the
+            // cap setItem throws QuotaExceededError exactly like
+            // real localStorage; both programs already catch that
+            // (the generator even retries with uploaded files
+            // stripped). Shrinking an already-oversize store is
+            // always allowed.
             var total = 0;
             Object.keys(data).forEach(function(k) { total += k.length + data[k].length; });
-            var LIMIT = 100000000;
+            var LIMIT = 50000000;
             function setValue(key, value) {
               var old = Object.prototype.hasOwnProperty.call(data, key)
                 ? key.length + data[key].length : 0;
