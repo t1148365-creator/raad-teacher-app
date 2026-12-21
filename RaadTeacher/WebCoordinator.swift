@@ -146,7 +146,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         }
         // The programs share one small PDF/JSON at a time. Refuse
         // absurd payloads instead of decoding them into memory whole.
-        let totalBase64 = files.reduce(0) { $0 + (($1["base64"] as? String)?.count ?? 0) }
+        let totalBase64 = files.reduce(0) { $0 + (($1["base64"] as? String)?.utf8.count ?? 0) }
         guard files.count <= 20, totalBase64 <= 96 * 1024 * 1024 else {
             if shareId == nil {
                 store?.showAlert(title: "تعذرت المشاركة", message: "الملف كبير جدًا للمشاركة من هنا.")
@@ -213,16 +213,17 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
                         onComplete(false, false)
                         return
                     }
-                    if !urls.isEmpty, let store = self.store {
+                    if urls.count == payloads.count, let store = self.store {
                         store.share(items: urls, onComplete: onComplete) {
                             try? FileManager.default.removeItem(at: directory)
                         }
                     } else {
                         try? FileManager.default.removeItem(at: directory)
-                        // Never fail silently: the user tapped share
-                        // and must know nothing was shared.
+                        // All-or-nothing, and never fail silently:
+                        // a partial set is not shared, and the user
+                        // who tapped share knows nothing was sent.
                         if shareId == nil {
-                            self.store?.showAlert(title: "تعذرت المشاركة", message: "لم يتم تجهيز الملف للمشاركة.")
+                            self.store?.showAlert(title: "تعذرت المشاركة", message: "لم يتم تجهيز كل الملفات للمشاركة.")
                         }
                         self.reportShareResult(id: shareId, completed: false, aborted: false)
                     }
@@ -362,11 +363,15 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
                 // web view instead so the snapshot is fresh.
                 // Fragment-only jumps are same-document and safe.
                 let current = webView.url
-                let fragmentOnly = current != nil
+                // A reload is never fragment-only (it would re-run
+                // the bridge with a stale snapshot); a same-page
+                // #link is, even to the fragment already shown.
+                let fragmentOnly = navigationAction.navigationType != .reload
+                    && url.fragment != nil
+                    && current != nil
                     && current!.scheme == url.scheme
                     && current!.path == url.path
                     && current!.query == url.query
-                    && current!.fragment != url.fragment
                 if !fragmentOnly {
                     decisionHandler(.cancel)
                     store?.recoverWebView(kind: kind)
@@ -834,8 +839,13 @@ enum BridgeScript {
             if (!anchor) return;
             var href = anchor.href || "";
             if (href.indexOf("raadteacher:") === 0) {
-              event.preventDefault();
-              event.stopPropagation();
+              // Same-page #links stay alive; anything else is blocked.
+              var samePage = anchor.hash && anchor.pathname === location.pathname &&
+                anchor.search === location.search;
+              if (!samePage) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
               return;
             }
             var isDownload = anchor.hasAttribute("download") ||
