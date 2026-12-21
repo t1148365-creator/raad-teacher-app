@@ -20,6 +20,8 @@ targets:
       properties:
         CFBundleDisplayName: "RaadTeacher"
         CFBundleName: "RaadTeacher"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
