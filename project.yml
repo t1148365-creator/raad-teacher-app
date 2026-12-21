@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.3"
-    CURRENT_PROJECT_VERSION: "4"
+    MARKETING_VERSION: "1.0.4"
+    CURRENT_PROJECT_VERSION: "5"
 targets:
   RaadTeacher:
     type: application
@@ -33,6 +33,8 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIRequiresFullScreen: false
+        NSCameraUsageDescription: "لتصوير صورة رسم سؤال وإضافتها إلى مولّد الأسئلة عند اختيارك ذلك."
+        NSPhotoLibraryUsageDescription: "لاختيار صورة رسم سؤال من مكتبة الصور عند اختيارك ذلك."
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
     settings:
