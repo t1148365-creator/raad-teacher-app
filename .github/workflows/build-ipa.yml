@@ -86,14 +86,14 @@ jobs:
           test -f "$APP_PATH/sijilli.html"
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -r RaadTeacher-1.0.0-unsigned.ipa Payload
-          ls -lh RaadTeacher-1.0.0-unsigned.ipa
+          zip -r RaadTeacher-1.0.1-unsigned.ipa Payload
+          ls -lh RaadTeacher-1.0.1-unsigned.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: RaadTeacher-ipa
-          path: RaadTeacher-1.0.0-unsigned.ipa
+          path: RaadTeacher-1.0.1-unsigned.ipa
           if-no-files-found: error
 
       - name: Publish private release
@@ -101,8 +101,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0.0 >/dev/null 2>&1 || gh release create v1.0.0 --title "RaadTeacher 1.0.0" --notes "Private AltStore build for Raad."
-          gh release upload v1.0.0 RaadTeacher-1.0.0-unsigned.ipa --clobber
+          gh release view v1.0.1 >/dev/null 2>&1 || gh release create v1.0.1 --title "RaadTeacher 1.0.1" --notes "Private AltStore build for Raad."
+          gh release upload v1.0.1 RaadTeacher-1.0.1-unsigned.ipa --clobber
 
       - name: Record build status
         if: always()
