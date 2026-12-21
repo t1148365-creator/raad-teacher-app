@@ -9,6 +9,9 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     weak var webView: WKWebView?
 
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private var hasCommittedLocalPage = false
+
+    private var localPagePath: String { "/\(kind.resourceName).html" }
 
     /// Only these schemes may leave the app. Anything else a page asks
     /// for (shortcuts://, itms-services://, ...) is refused.
@@ -38,8 +41,15 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         // page. An external page or iframe must never reach storage,
         // sharing, or the clipboard.
         guard webView?.url?.scheme == "raadteacher",
+              webView?.url?.path == localPagePath,
               let body = message.body as? [String: Any],
               let type = body["type"] as? String else {
+            return
+        }
+        // Subframes (print previews, PDF views) get no storage,
+        // sharing, or clipboard access. Print is the one exception:
+        // the programs print from a preview iframe.
+        if type != "print", !message.frameInfo.isMainFrame {
             return
         }
 
@@ -59,7 +69,10 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         case "share-text":
             var items: [Any] = []
             if let text = body["text"] as? String, !text.isEmpty { items.append(text) }
-            if let urlText = body["url"] as? String, let url = URL(string: urlText) { items.append(url) }
+            if let urlText = body["url"] as? String, let url = URL(string: urlText),
+               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) {
+                items.append(url)
+            }
             if !items.isEmpty { store?.share(items: items) }
         case "clipboard":
             if let text = body["text"] as? String {
@@ -110,6 +123,10 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         }
         if !urls.isEmpty {
             store?.share(items: urls)
+        } else {
+            // Never fail silently: the user tapped share and must
+            // know nothing was shared.
+            store?.showAlert(title: "تعذرت المشاركة", message: "لم يتم تجهيز الملف للمشاركة.")
         }
     }
 
@@ -152,12 +169,52 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
             decisionHandler(.cancel)
             return
         }
-        // Local program pages and in-page blobs only; refuse any other
-        // scheme instead of letting the web view chase it.
-        if ["raadteacher", "blob", "data", "about"].contains(scheme) {
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        if scheme == "raadteacher" {
+            // Only this coordinator's own program page, never the
+            // other program's (its storage writes would land under
+            // this program's key).
+            guard isMainFrame, url.path == localPagePath else {
+                decisionHandler(.cancel)
+                return
+            }
+            if hasCommittedLocalPage {
+                // A reload / self-navigation (e.g. Sijilli's update
+                // button) would re-run the bridge script with the
+                // storage snapshot captured when this web view was
+                // created, rolling the page back to old data and
+                // letting it overwrite newer grades. Rebuild the
+                // web view instead so the snapshot is fresh.
+                // Fragment-only jumps are same-document and safe.
+                let current = webView.url
+                let fragmentOnly = current != nil
+                    && current!.scheme == url.scheme
+                    && current!.path == url.path
+                    && current!.query == url.query
+                    && current!.fragment != url.fragment
+                if !fragmentOnly {
+                    decisionHandler(.cancel)
+                    store?.recoverWebView(kind: kind)
+                    return
+                }
+            }
+            decisionHandler(.allow)
+            return
+        }
+        // In-page blobs/data/about are for subframes (print preview,
+        // PDF view). In the main frame they would strand the user
+        // on a page with no way back, so refuse them there. Any
+        // other scheme is refused outright.
+        if ["blob", "data", "about"].contains(scheme), !isMainFrame {
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if webView.url?.scheme == "raadteacher", webView.url?.path == localPagePath {
+            hasCommittedLocalPage = true
         }
     }
 
@@ -226,12 +283,11 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url {
-            if url.scheme == "raadteacher" {
-                webView.load(navigationAction.request)
-            } else {
-                openExternal(url)
-            }
+        if let url = navigationAction.request.url, url.scheme != "raadteacher" {
+            // Local pages never open in a second view: loading one
+            // here would either cross into the other program or
+            // reload this page with a stale storage snapshot.
+            openExternal(url)
         }
         return nil
     }
@@ -242,7 +298,11 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping () -> Void
     ) {
-        guard let presenter = AppStore.topViewController() else {
+        // If something is already presented (share sheet, another
+        // alert) UIKit would refuse and the completion handler
+        // would never run, hanging the page's JavaScript forever.
+        guard let presenter = AppStore.topViewController(),
+              presenter.presentedViewController == nil else {
             completionHandler()
             return
         }
@@ -257,7 +317,8 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (Bool) -> Void
     ) {
-        guard let presenter = AppStore.topViewController() else {
+        guard let presenter = AppStore.topViewController(),
+              presenter.presentedViewController == nil else {
             completionHandler(false)
             return
         }
@@ -274,7 +335,8 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (String?) -> Void
     ) {
-        guard let presenter = AppStore.topViewController() else {
+        guard let presenter = AppStore.topViewController(),
+              presenter.presentedViewController == nil else {
             completionHandler(nil)
             return
         }
