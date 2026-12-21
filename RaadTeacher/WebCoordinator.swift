@@ -81,9 +81,9 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
             if items.isEmpty {
                 reportShareResult(id: shareId, completed: false, aborted: false)
             } else if let store {
-                store.share(items: items) { [weak self] completed, aborted in
+                store.share(items: items, onComplete: { [weak self] completed, aborted in
                     self?.reportShareResult(id: shareId, completed: completed, aborted: aborted)
-                }
+                })
             } else {
                 reportShareResult(id: shareId, completed: false, aborted: false)
             }
@@ -186,8 +186,11 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
             }
         }
         if !urls.isEmpty, let store {
-            store.share(items: urls, onComplete: onComplete)
+            store.share(items: urls, onComplete: onComplete) {
+                try? FileManager.default.removeItem(at: directory)
+            }
         } else {
+            try? FileManager.default.removeItem(at: directory)
             // Never fail silently: the user tapped share and must
             // know nothing was shared.
             if shareId == nil {
@@ -431,7 +434,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     func downloadDidFinish(_ download: WKDownload) {
         let key = ObjectIdentifier(download)
         guard let url = downloadDestinations.removeValue(forKey: key) else { return }
-        store?.share(items: [url]) { [weak self] completed, aborted in
+        store?.share(items: [url], onComplete: { [weak self] completed, aborted in
             if !completed, !aborted {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                     self?.store?.showAlert(
@@ -440,11 +443,15 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
                     )
                 }
             }
-        }
+        }, cleanup: {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        })
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        downloadDestinations.removeValue(forKey: ObjectIdentifier(download))
+        if let url = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        }
         store?.showAlert(title: "تعذر التنزيل", message: error.localizedDescription)
     }
 
