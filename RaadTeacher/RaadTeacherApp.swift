@@ -65,6 +65,7 @@ struct ShareItem: Identifiable {
 /// (completed, abortedByUser).
 final class ShareCompletionBox {
     private var done = false
+    var isDone: Bool { done }
     private let handler: ((Bool, Bool) -> Void)?
 
     init(handler: ((Bool, Bool) -> Void)?) {
@@ -125,7 +126,7 @@ struct ContentView: View {
                         Text(selected.title)
                             .font(.headline)
                         Spacer()
-                        Text("1.0.8")
+                        Text("1.0.9")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -143,7 +144,9 @@ struct ContentView: View {
         .onChange(of: selected) { _, newValue in
             store.activeKind = newValue
         }
-        .sheet(item: $store.shareItem) { item in
+        .sheet(item: $store.shareItem, onDismiss: {
+            store.handleShareSheetDismissed()
+        }) { item in
             ActivityView(item: item)
         }
         .fileImporter(
@@ -192,7 +195,7 @@ struct ContentView: View {
                             .font(.largeTitle.bold())
                         Text("اختر البرنامج الذي تريد الدخول إليه")
                             .foregroundStyle(.secondary)
-                        Text("الإصدار 1.0.8")
+                        Text("الإصدار 1.0.9")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
