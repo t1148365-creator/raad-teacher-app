@@ -125,7 +125,7 @@ struct ContentView: View {
                         Text(selected.title)
                             .font(.headline)
                         Spacer()
-                        Text("1.0.7")
+                        Text("1.0.8")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -192,7 +192,7 @@ struct ContentView: View {
                             .font(.largeTitle.bold())
                         Text("اختر البرنامج الذي تريد الدخول إليه")
                             .foregroundStyle(.secondary)
-                        Text("الإصدار 1.0.7")
+                        Text("الإصدار 1.0.8")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
