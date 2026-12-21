@@ -13,6 +13,9 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     /// Hidden view rendering a subframe document (student summary)
     /// for printing; retained until the print sheet finishes.
     private var printWebView: WKWebView?
+    /// True once the hidden print document finished loading and
+    /// its print sheet is up; the load timeout must not fire then.
+    private var printSheetPresented = false
 
     private var localPagePath: String { "/\(kind.resourceName).html" }
 
@@ -44,7 +47,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         // page. An external page or iframe must never reach storage,
         // sharing, or the clipboard.
         guard message.webView === webView,
-              webView?.url?.scheme == "raadteacher",
+              webView?.url?.scheme?.lowercased() == "raadteacher",
               webView?.url?.path == localPagePath,
               let body = message.body as? [String: Any],
               let type = body["type"] as? String else {
@@ -238,7 +241,15 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     }
 
     private func printSubframeHTML(_ html: String) {
-        guard printWebView == nil else { return }
+        guard printWebView == nil else {
+            // Never drop a print tap silently: a previous summary
+            // is still rendering (or its sheet is up).
+            store?.showAlert(
+                title: "جاري تجهيز الطباعة",
+                message: "انتظر لحظة ثم أعد المحاولة."
+            )
+            return
+        }
         guard html.utf8.count <= 2 * 1024 * 1024 else {
             store?.showAlert(title: "تعذرت الطباعة", message: "الورقة كبيرة جدًا للطباعة من هنا.")
             return
@@ -267,6 +278,20 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
             document = csp + document
         }
         hidden.loadHTMLString("<!doctype html>\n" + document, baseURL: nil)
+        // Safety timeout: if the hidden document never finishes
+        // loading, release it and say so instead of leaving every
+        // later print tap hitting the busy guard forever. Does
+        // not fire once the print sheet is presented.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self, weak hidden] in
+            guard let self, let hidden,
+                  self.printWebView === hidden,
+                  !self.printSheetPresented else { return }
+            self.printWebView = nil
+            self.store?.showAlert(
+                title: "تعذرت الطباعة",
+                message: "انتهت مهلة تجهيز الصفحة، أعد المحاولة."
+            )
+        }
     }
 
     private func presentPrint(
@@ -369,7 +394,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
                 let fragmentOnly = navigationAction.navigationType != .reload
                     && url.fragment != nil
                     && current != nil
-                    && current!.scheme == url.scheme
+                    && current!.scheme?.lowercased() == scheme
                     && current!.path == url.path
                     && current!.query == url.query
                 if !fragmentOnly {
@@ -394,15 +419,17 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if webView === self.webView,
-           webView.url?.scheme == "raadteacher", webView.url?.path == localPagePath {
+           webView.url?.scheme?.lowercased() == "raadteacher", webView.url?.path == localPagePath {
             hasCommittedLocalPage = true
         }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard webView === printWebView else { return }
+        guard webView === printWebView, !printSheetPresented else { return }
+        printSheetPresented = true
         presentPrint(formatter: webView.viewPrintFormatter()) { [weak self] _ in
             self?.printWebView = nil
+            self?.printSheetPresented = false
         }
     }
 
@@ -425,6 +452,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     private func handleNavigationFailure(_ failed: WKWebView, error: Error) {
         if failed === printWebView {
             printWebView = nil
+            printSheetPresented = false
             store?.showAlert(title: "تعذرت الطباعة", message: error.localizedDescription)
             return
         }
@@ -450,6 +478,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if webView === printWebView {
             printWebView = nil
+            printSheetPresented = false
             store?.showAlert(title: "تعذرت الطباعة", message: "أعد المحاولة.")
             return
         }
@@ -521,7 +550,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url, url.scheme != "raadteacher" {
+        if let url = navigationAction.request.url, url.scheme?.lowercased() != "raadteacher" {
             // Local pages never open in a second view: loading one
             // here would either cross into the other program or
             // reload this page with a stale storage snapshot.
@@ -758,8 +787,11 @@ enum BridgeScript {
               return;
             }
             var file = blob;
-            if (!(blob instanceof File)) {
-              file = new File([blob], filename || "RaadTeacher-file", {
+            // A download anchor may rename a File blob; respect that
+            // custom filename instead of keeping the blob's own name.
+            if (!(blob instanceof File) || (filename && blob.name !== filename)) {
+              var fallback = (blob instanceof File && blob.name) || "RaadTeacher-file";
+              file = new File([blob], filename || fallback, {
                 type: blob.type || "application/octet-stream"
               });
             }
