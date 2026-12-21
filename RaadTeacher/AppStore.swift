@@ -42,6 +42,12 @@ final class AppStore: ObservableObject {
     /// on every keystroke, and re-armed by the next success.
     private var persistErrorAlertShown = false
     private var documentsBackupErrorAlertShown = false
+    /// The presented share sheet's completion/cleanup, so a sheet
+    /// dismissed without its completion handler (which would leave
+    /// exportInFlight and the page's share promise stuck until the
+    /// watchdog) can still be settled from SwiftUI's onDismiss.
+    private var activeShareBox: ShareCompletionBox?
+    private var activeShareCleanup: (() -> Void)?
 
     /// The generator stores its telegram publish access key in
     /// localStorage under this name. It is a credential, so it stays
@@ -90,14 +96,20 @@ final class AppStore: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             // Synchronous: a Task might not run before termination.
-            MainActor.assumeIsolated { self?.flushPersist() }
+            MainActor.assumeIsolated {
+                self?.flushPersist()
+                self?.flushDocumentsBackup()
+            }
         }
         NotificationCenter.default.addObserver(
             forName: UIApplication.willTerminateNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.flushPersist() }
+            MainActor.assumeIsolated {
+                self?.flushPersist()
+                self?.flushDocumentsBackup()
+            }
         }
         // Both programs stay alive for instant switching, but under
         // memory pressure the hidden one(s) are released instead of
@@ -227,6 +239,18 @@ final class AppStore: ObservableObject {
     }
 
     func storageClear(program: String) {
+        // A full clear (neither program calls it today) must not be
+        // one accidental tap away from losing a whole register:
+        // preserve the pre-clear state first, like a pre-import
+        // copy. Captured by value, written on the backup queue; a
+        // failure here does not block the clear the page asked for,
+        // and the Documents daily/previous copies still apply.
+        if let existing = snapshots[program], !existing.isEmpty {
+            let captured = snapshots
+            backupQueue.async {
+                try? Self.preservePreImportState(from: captured)
+            }
+        }
         snapshots[program] = [:]
         persistSnapshots()
         scheduleDocumentsBackup()
@@ -291,6 +315,8 @@ final class AppStore: ObservableObject {
             return
         }
         shareItem = ShareItem(items: items, completion: box, cleanup: cleanup)
+        activeShareBox = box
+        activeShareCleanup = cleanup
         // Backstop: if the sheet's completion somehow never arrives,
         // settle waiters instead of leaving them (and the export
         // buttons) stuck until relaunch. The sheet itself is left
@@ -301,6 +327,27 @@ final class AppStore: ObservableObject {
             box.call(completed: false, aborted: true)
         }
         pruneTemporaryShares()
+    }
+
+    /// SwiftUI dismissed the share sheet. Normally the activity
+    /// completion handler runs first and this is a no-op; if the
+    /// sheet vanished without it, settle the waiters (export busy
+    /// flag, navigator.share promise) as aborted and remove the
+    /// temporary copy instead of leaving them stuck until the
+    /// watchdog. The short delay lets a late completion handler
+    /// win, so a share that really completed is never reported
+    /// as cancelled, and its file is not deleted under it.
+    func handleShareSheetDismissed() {
+        let box = activeShareBox
+        let cleanup = activeShareCleanup
+        activeShareBox = nil
+        activeShareCleanup = nil
+        guard let box else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            guard !box.isDone else { return }
+            box.call(completed: false, aborted: true)
+            cleanup?()
+        }
     }
 
     /// Share/download copies (which can contain grades) accumulate
@@ -530,11 +577,40 @@ final class AppStore: ObservableObject {
                 userInfo: [NSLocalizedDescriptionKey: "ملف النسخة الاحتياطية كبير جدًا ولا يمكن أن يكون نسخة صحيحة."]
             )
         }
-        let data = try Data(contentsOf: url)
+        // Coordinated read: a backup picked from iCloud Drive may
+        // be a placeholder or mid-sync; NSFileCoordinator lets the
+        // file provider materialize the current version first.
+        // Runs on the backup queue, so blocking here is fine.
+        var coordinatedData: Data?
+        var coordinationError: NSError?
+        NSFileCoordinator(filePresenter: nil).coordinate(
+            readingItemAt: url, options: [], error: &coordinationError
+        ) { target in
+            coordinatedData = try? Data(contentsOf: target)
+        }
+        if let coordinationError { throw coordinationError }
+        guard let data = coordinatedData else {
+            throw NSError(
+                domain: "RaadTeacher",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "تعذر قراءة ملف النسخة الاحتياطية."]
+            )
+        }
         guard data.count <= maxBackupBytes,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              object["app"] as? String == "RaadTeacher",
-              (object["version"] as? NSNumber)?.doubleValue == 1,
+              object["app"] as? String == "RaadTeacher" else {
+            throw NSError(
+                domain: "RaadTeacher",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "هذا الملف ليس نسخة احتياطية من RaadTeacher."]
+            )
+        }
+        // JSONSerialization turns `true` into NSNumber 1.0, so the
+        // version check must exclude booleans explicitly or a
+        // hand-made {"version": true} file would pass as version 1.
+        guard let versionNumber = object["version"] as? NSNumber,
+              CFGetTypeID(versionNumber) != CFBooleanGetTypeID(),
+              versionNumber.doubleValue == 1,
               let programs = object["programs"] as? [String: Any] else {
             throw NSError(
                 domain: "RaadTeacher",
@@ -752,6 +828,19 @@ final class AppStore: ObservableObject {
     private func loadSnapshots() {
         let fm = FileManager.default
         if let loaded = Self.parseSnapshots(at: snapshotsURL) {
+            // An empty object is never a state this app writes for
+            // real data (a cleared program is {"sijilli":{}}), so
+            // {} beside a non-empty .bak is damage, not a clear:
+            // recover from the .bak instead of adopting the empty
+            // state and mirroring it over the good copy.
+            if loaded.isEmpty,
+               let recovered = Self.parseSnapshots(at: snapshotsBackupURL),
+               !recovered.isEmpty {
+                quarantineCorruptFile(at: snapshotsURL)
+                snapshots = recovered
+                persistSnapshots()
+                return
+            }
             snapshots = loaded
             // Make sure a .bak exists from the first launch after upgrade.
             if !fm.fileExists(atPath: snapshotsBackupURL.path) {
@@ -904,10 +993,26 @@ final class AppStore: ObservableObject {
         return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
     }
 
+    /// Start the pending Documents backup now instead of waiting
+    /// out its 1-second debounce when the app leaves the
+    /// foreground, so the Files recovery copy is not stale by the
+    /// last edit if the app never reopens before the certificate
+    /// expires. The write itself stays on the backup queue.
+    private func flushDocumentsBackup() {
+        backupWorkItem?.cancel()
+        backupWorkItem = nil
+        writeDocumentsBackup()
+    }
+
     private func scheduleDocumentsBackup() {
         backupWorkItem?.cancel()
+        // No unstructured Task inside the work item: cancelling the
+        // item before it runs must really cancel the write, not
+        // leave a Task that fires afterwards. The item is scheduled
+        // on the main queue, so assuming main-actor isolation is
+        // sound here.
         let work = DispatchWorkItem { [weak self] in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.writeDocumentsBackup()
             }
         }
@@ -954,6 +1059,25 @@ final class AppStore: ObservableObject {
         }
         let data = try combinedBackupData(from: snapshots)
         let url = documents.appendingPathComponent("RaadTeacher-backup.json")
+        let previousURL = documents.appendingPathComponent(
+            "RaadTeacher-backup-previous.json"
+        )
+        // A transition to a completely empty state (accidental
+        // clear, wrong empty import, or a start from corrupt
+        // storage) must not silently replace the only recent
+        // Documents copy: preserve the existing non-empty backup
+        // as the previous copy first, whatever its age, and abort
+        // the overwrite if that preservation fails. An intentional
+        // clear still updates the main backup to empty afterwards.
+        var preservedExistingForEmpty = false
+        if !snapshots.values.contains(where: { !$0.isEmpty }),
+           FileManager.default.fileExists(atPath: url.path) {
+            let existingData = try Data(contentsOf: url)
+            if backupDataHasContent(existingData) {
+                try existingData.write(to: previousURL, options: .atomic)
+                preservedExistingForEmpty = true
+            }
+        }
         // Keep the previous copy once it is an hour old, so an
         // accidental clear (or a start from corrupt storage) cannot
         // overwrite the only Documents backup with an empty state
@@ -961,16 +1085,14 @@ final class AppStore: ObservableObject {
         // must not block updating the main backup, so it is
         // reported only after the main write succeeds.
         var previousFailure: Error?
-        if let modified = (try? url.resourceValues(
+        if !preservedExistingForEmpty,
+           let modified = (try? url.resourceValues(
                 forKeys: [.contentModificationDateKey]
             ))?.contentModificationDate,
            modified < Date().addingTimeInterval(-3600) {
             do {
                 let previous = try Data(contentsOf: url)
-                try previous.write(
-                    to: documents.appendingPathComponent("RaadTeacher-backup-previous.json"),
-                    options: .atomic
-                )
+                try previous.write(to: previousURL, options: .atomic)
             } catch {
                 previousFailure = error
             }
@@ -1009,6 +1131,22 @@ final class AppStore: ObservableObject {
         try data.write(to: url, options: .atomic)
         if let previousFailure { throw previousFailure }
         if let dailyFailure { throw dailyFailure }
+    }
+
+    /// Whether an existing Documents backup actually holds program
+    /// data. A corrupt file returns false so it never replaces a
+    /// good previous copy; the main write then proceeds and the
+    /// daily/previous copies remain the recovery path.
+    nonisolated private static func backupDataHasContent(_ data: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any],
+              let programs = object["programs"] as? [String: Any] else {
+            return false
+        }
+        return programs.values.contains { raw in
+            guard let values = raw as? [String: Any] else { return false }
+            return !values.isEmpty
+        }
     }
 }
 

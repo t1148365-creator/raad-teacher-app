@@ -94,21 +94,21 @@ jobs:
           APP_PATH="build/Build/Products/Release-iphoneos/RaadTeacher.app"
           test -f "$APP_PATH/generator.html"
           test -f "$APP_PATH/sijilli.html"
-          test "$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")" = "1.0.8"
-          test "$(plutil -extract CFBundleVersion raw "$APP_PATH/Info.plist")" = "9"
+          test "$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")" = "1.0.9"
+          test "$(plutil -extract CFBundleVersion raw "$APP_PATH/Info.plist")" = "10"
           test "$(plutil -extract CFBundleIdentifier raw "$APP_PATH/Info.plist")" = "com.raad.teacher"
           plutil -extract NSCameraUsageDescription raw "$APP_PATH/Info.plist" >/dev/null
           plutil -extract NSPhotoLibraryUsageDescription raw "$APP_PATH/Info.plist" >/dev/null
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -r RaadTeacher-1.0.8-unsigned.ipa Payload
-          ls -lh RaadTeacher-1.0.8-unsigned.ipa
+          zip -r RaadTeacher-1.0.9-unsigned.ipa Payload
+          ls -lh RaadTeacher-1.0.9-unsigned.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: RaadTeacher-ipa
-          path: RaadTeacher-1.0.8-unsigned.ipa
+          path: RaadTeacher-1.0.9-unsigned.ipa
           if-no-files-found: error
 
       - name: Publish private release
@@ -116,8 +116,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0.8 >/dev/null 2>&1 || gh release create v1.0.8 --title "RaadTeacher 1.0.8" --notes "Private AltStore build for Raad."
-          gh release upload v1.0.8 RaadTeacher-1.0.8-unsigned.ipa --clobber
+          gh release view v1.0.9 >/dev/null 2>&1 || gh release create v1.0.9 --title "RaadTeacher 1.0.9" --notes "Private AltStore build for Raad."
+          gh release upload v1.0.9 RaadTeacher-1.0.9-unsigned.ipa --clobber
 
       - name: Record build status
         if: always()
