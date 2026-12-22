@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Build the static GitHub Pages bundle from RaadTeacher/Resources/*.html.gz.b64."""
+
+import argparse
+import base64
+import gzip
+import hashlib
+import json
+import pathlib
+import re
+import shutil
+import struct
+import zlib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+RESOURCES = ROOT / "RaadTeacher" / "Resources"
+WEB_DIR = ROOT / "web"
+PROGRAMS = ("sijilli", "generator", "lesson-plan")
+SECRET_RE = re.compile(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}")
+
+
+def make_icon_png(size: int) -> bytes:
+    """Render the teal/cream-book/gold-spine RaadTeacher icon at any square size."""
+    rows = []
+    # Scale the 1024x1024 coordinates from build-ipa.yml proportionally.
+    scale = size / 1024.0
+    for y in range(size):
+        row = bytearray(b"\x00")
+        sy = y / scale
+        for x in range(size):
+            sx = x / scale
+            r, g, b = 13, 110, 99
+            if 190 <= sx <= 834 and 300 <= sy <= 760:
+                r, g, b = 250, 246, 231
+            if 492 <= sx <= 532 and 280 <= sy <= 780:
+                r, g, b = 201, 151, 43
+            if 250 <= sx <= 450 and 400 <= sy <= 421:
+                r, g, b = 13, 110, 99
+            if 574 <= sx <= 774 and 400 <= sy <= 421:
+                r, g, b = 13, 110, 99
+            if 250 <= sx <= 450 and 500 <= sy <= 521:
+                r, g, b = 13, 110, 99
+            if 574 <= sx <= 774 and 500 <= sy <= 521:
+                r, g, b = 13, 110, 99
+            row.extend((r, g, b, 255))
+        rows.append(bytes(row))
+
+    raw = b"".join(rows)
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, level=9))
+        + chunk(b"IEND", b"")
+    )
+
+
+def compute_build_id() -> str:
+    h = hashlib.sha256()
+    for name in PROGRAMS:
+        h.update((RESOURCES / f"{name}.html.gz.b64").read_bytes())
+    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js"):
+        h.update((WEB_DIR / fname).read_bytes())
+    return h.hexdigest()[:10]
+
+
+def verify_programs(decoded: dict[str, str]) -> None:
+    def check(label: str, ok: bool, detail: str = "") -> None:
+        status = "PASS" if ok else "FAIL"
+        print(f"{status} {label}" + (f" ({detail})" if detail else ""))
+        if not ok:
+            raise SystemExit(f"Verification failed: {label}")
+
+    for name in PROGRAMS:
+        html = decoded[name]
+        check(f"{name}.html non-empty & closed", len(html) > 1000 and "</html>" in html.lower(), f"{len(html)} chars")
+
+    sij = decoded["sijilli"]
+    gen = decoded["generator"]
+    lp = decoded["lesson-plan"]
+
+    check(
+        "sijilli 1.2.2 markers",
+        "الإصدار 1.2.2" in sij
+        and "btn-telegram-publish" in sij
+        and "مشاركة (واتساب وغيره)" in sij
+        and "remedial-alert" in sij,
+    )
+
+    m = re.search(r"window\.__BIOLOGY_STANDALONE__=(\{.*?\});?\s*</script>", gen, re.S)
+    check("generator standalone bank present", m is not None)
+    bank = json.loads(m.group(1))
+    qs = bank["questions"]
+    check("generator question bank count", len(qs) == 5935, str(len(qs)))
+    unsolved = sum(1 for x in qs if x.get("needsAnswer")) + sum(
+        1 for x in qs if not str(x.get("a") or "").strip()
+    )
+    check("generator zero unsolved", unsolved == 0, str(unsolved))
+    check(
+        "generator runtime & bridge markers",
+        "__raadReceiveIntent" in gen
+        and "localStorage.getItem" in gen
+        and "__raadStorage" not in gen,
+    )
+
+    check(
+        "lesson-plan 1.8.4 offline & bridge markers",
+        "الخطة اليومية والسنوية" in lp
+        and "openExamScope" in lp
+        and "@hatch/space-sdk" not in lp,
+    )
+
+    combined = sij + gen + lp
+    check("zero embedded secrets", not SECRET_RE.search(combined))
+
+
+def inject_web_shell(html: str, program: str, build_id: str) -> str:
+    low = html.lower()
+    head_idx = low.find("</head>")
+    body_idx = low.find("<body")
+    if not (0 < head_idx < body_idx):
+        raise SystemExit(f"Invalid HTML head/body layout for {program}: head={head_idx}, body={body_idx}")
+
+    parts = []
+    if 'href="./apple-touch-icon.png"' not in html:
+        parts.append('<link rel="apple-touch-icon" href="./apple-touch-icon.png" />')
+    parts.append(f'<script src="./web-shell.js?v={build_id}" data-raad-program="{program}"></script>')
+    snippet = "\n" + "\n".join(parts) + "\n"
+    return html[:head_idx] + snippet + html[head_idx:]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out_dir", nargs="?", default="_site", help="Output directory (default: _site)")
+    parser.add_argument("--build-id", default="", help="Cache-busting build identifier")
+    args = parser.parse_args()
+
+    out_dir = pathlib.Path(args.out_dir)
+    if not out_dir.is_absolute():
+        out_dir = ROOT / out_dir
+
+    build_id = (args.build_id or compute_build_id()).strip()
+    if not re.match(r"^[A-Za-z0-9._-]+$", build_id):
+        raise SystemExit(f"Invalid build id: {build_id}")
+
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    decoded: dict[str, str] = {}
+    for name in PROGRAMS:
+        src = RESOURCES / f"{name}.html.gz.b64"
+        raw_bytes = gzip.decompress(base64.b64decode(src.read_bytes()))
+        decoded[name] = raw_bytes.decode("utf-8")
+
+    verify_programs(decoded)
+
+    for name in PROGRAMS:
+        injected = inject_web_shell(decoded[name], name, build_id)
+        (out_dir / f"{name}.html").write_text(injected, encoding="utf-8")
+
+    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js"):
+        content = (WEB_DIR / fname).read_text(encoding="utf-8")
+        if fname in ("sw.js", "index.html"):
+            content = content.replace("__BUILD_ID__", build_id)
+        (out_dir / fname).write_text(content, encoding="utf-8")
+
+    for filename, size in (
+        ("apple-touch-icon.png", 180),
+        ("icon-192.png", 192),
+        ("icon-512.png", 512),
+    ):
+        (out_dir / filename).write_bytes(make_icon_png(size))
+
+    (out_dir / ".nojekyll").write_text("", encoding="utf-8")
+
+    print(f"PASS built {out_dir} with build_id={build_id}")
+    for entry in sorted(out_dir.iterdir()):
+        print(f"  - {entry.name}: {entry.stat().st_size:,} bytes")
+
+
+if __name__ == "__main__":
+    main()

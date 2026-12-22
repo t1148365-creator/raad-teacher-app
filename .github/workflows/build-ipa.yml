@@ -4,6 +4,13 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths-ignore:
+      - 'web/**'
+      - '.github/workflows/deploy-pages.yml'
+      - 'BUILD_STATUS.md'
+      - 'dist/**'
+      - 'README.md'
+      - '.gitignore'
 
 permissions:
   contents: write
