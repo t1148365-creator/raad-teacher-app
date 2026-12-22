@@ -8,7 +8,7 @@ import WebKit
 /// version must match MARKETING_VERSION in project.yml; each
 /// program carries its own version, shown next to its own name.
 enum AppVersion {
-    static let app = "1.0.13"
+    static let app = "1.0.14"
 }
 
 extension Color {
@@ -38,6 +38,7 @@ struct RaadTeacherApp: App {
 enum ProgramKind: String, CaseIterable, Identifiable {
     case sijilli
     case generator
+    case lessonPlan = "lesson-plan"
 
     var id: String { rawValue }
 
@@ -45,6 +46,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
         switch self {
         case .sijilli: return "سجلّي"
         case .generator: return "مولّد الأسئلة"
+        case .lessonPlan: return "الخطة اليومية"
         }
     }
 
@@ -54,6 +56,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
         switch self {
         case .sijilli: return "1.2.2"
         case .generator: return "1.3.4"
+        case .lessonPlan: return "1.8.4"
         }
     }
 
@@ -61,6 +64,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
         switch self {
         case .sijilli: return "درجات الطلاب للصفوف الستة"
         case .generator: return "أسئلة الأحياء والحلول للطباعة"
+        case .lessonPlan: return "خطط دروس الأحياء اليومية والسنوية"
         }
     }
 
@@ -68,6 +72,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
         switch self {
         case .sijilli: return "list.clipboard.fill"
         case .generator: return "doc.text.fill"
+        case .lessonPlan: return "doc.richtext.fill"
         }
     }
 
@@ -75,6 +80,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
         switch self {
         case .sijilli: return "sijilli"
         case .generator: return "generator"
+        case .lessonPlan: return "lesson-plan"
         }
     }
 }
@@ -322,7 +328,7 @@ struct ContentView: View {
                         .accessibilityLabel(store.publishKeySaved
                                             ? "رمز نشر تيليغرام محفوظ على هذا الجهاز"
                                             : "رمز نشر تيليغرام غير محفوظ")
-                        Text("لا يظهر الرمز هنا ولا يدخل النسخ الاحتياطية. يُدخل مرة واحدة عند النشر من أيٍّ من البرنامجين، فيعمل في الاثنين ويبقى محفوظًا بعد استيراد نسخة احتياطية.")
+                        Text("لا يظهر الرمز هنا ولا يدخل النسخ الاحتياطية. يُدخل مرة واحدة عند النشر من سجلّي أو مولّد الأسئلة، فيعمل في الاثنين ويبقى محفوظًا بعد استيراد نسخة احتياطية.")
                             .font(.subheadline)
                             .foregroundStyle(Color.primary.opacity(0.8))
                             .multilineTextAlignment(.center)
@@ -349,7 +355,7 @@ struct ContentView: View {
                     VStack(spacing: 12) {
                         Text("النسخة الاحتياطية")
                             .font(.headline)
-                        Text("صدّر نسخة واحدة لبيانات البرنامجين واحفظها في الملفات، حتى تبقى بياناتك محفوظة لو انتهى تصريح التطبيق.")
+                        Text("صدّر نسخة واحدة لبيانات البرامج الثلاثة واحفظها في الملفات، حتى تبقى بياناتك محفوظة لو انتهى تصريح التطبيق.")
                             .font(.subheadline)
                             .foregroundStyle(Color.primary.opacity(0.8))
                             .multilineTextAlignment(.center)
@@ -401,7 +407,7 @@ struct ContentView: View {
                 }
                 Button("إلغاء", role: .cancel) {}
             } message: {
-                Text("سيُطلب إدخال الرمز من جديد عند النشر من أيٍّ من البرنامجين. بيانات البرنامجين لا تتأثر.")
+                Text("سيُطلب إدخال الرمز من جديد عند النشر من سجلّي أو مولّد الأسئلة. بيانات البرامج لا تتأثر.")
             }
         }
     }

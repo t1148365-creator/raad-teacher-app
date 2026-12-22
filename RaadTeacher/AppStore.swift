@@ -91,6 +91,12 @@ final class AppStore: ObservableObject {
     /// shared or browsed in Files. The key itself never ships in
     /// the app; raad enters it on the device.
     static let publishKeyStorageKey = "raad-telegram-publish-key"
+    /// Optional user-provided Gemini API key used only inside
+    /// `lesson-plan` on this device. Like the Telegram publish key,
+    /// it stays in native snapshots on this device and is strictly
+    /// stripped from every backup file that can be shared or browsed.
+    static let geminiKeyStorageKey = "raad-gemini-api-key"
+    static let secretStorageKeys: Set<String> = [publishKeyStorageKey, geminiKeyStorageKey]
 
     init() {
         loadSnapshots()
@@ -352,6 +358,7 @@ final class AppStore: ObservableObject {
         let key = Self.publishKeyStorageKey
         let chosen = usable(snapshots[ProgramKind.generator.rawValue]?[key])
             ?? usable(snapshots[ProgramKind.sijilli.rawValue]?[key])
+            ?? usable(snapshots[ProgramKind.lessonPlan.rawValue]?[key])
         var changed = false
         for kind in ProgramKind.allCases {
             guard snapshots[kind.rawValue]?[key] != chosen else { continue }
@@ -427,11 +434,15 @@ final class AppStore: ObservableObject {
             }
         }
         // A program clearing its own storage must not take the
-        // device's publish key with it; the bridge keeps it in the
-        // page the same way, and raad clears it from the home
-        // screen when he means to.
-        let keptKey = snapshots[program]?[Self.publishKeyStorageKey]
-        snapshots[program] = keptKey.map { [Self.publishKeyStorageKey: $0] } ?? [:]
+        // device's secret keys (publish key / Gemini API key) with it;
+        // the bridge keeps them in the page the same way.
+        var kept: [String: String] = [:]
+        for secretKey in Self.secretStorageKeys {
+            if let value = snapshots[program]?[secretKey] {
+                kept[secretKey] = value
+            }
+        }
+        snapshots[program] = kept
         refreshPublishKeySaved()
         persistSnapshots()
         scheduleDocumentsBackup()
@@ -741,20 +752,33 @@ final class AppStore: ObservableObject {
                 userInfo: [NSLocalizedDescriptionKey: "هذه النسخة فارغة، فلم تُستبدل بياناتك الحالية. اختر نسخة فيها بيانات."]
             )
         }
-        // Backups deliberately exclude the telegram publish key (see
-        // combinedBackupData), so keep the key already on this device
-        // instead of forcing it to be re-entered after every import.
-        // A hand-crafted backup must not plant a publish key either,
-        // in either program: drop any key in the file, then restore
-        // this device's own into both.
-        let existingKey = [ProgramKind.generator, .sijilli]
+        // Backups deliberately exclude secret device keys (see
+        // combinedBackupData), so keep the keys already on this device
+        // instead of forcing re-entry after every import. A hand-crafted
+        // backup must not plant secret keys either: strip every key in
+        // secretStorageKeys, then restore this device's own keys.
+        let existingPublishKey = ProgramKind.allCases
             .compactMap { snapshots[$0.rawValue]?[Self.publishKeyStorageKey] }
             .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let existingGeminiKey = snapshots[ProgramKind.lessonPlan.rawValue]?[Self.geminiKeyStorageKey]
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        // Importing an older v1.0.13 backup (which only has sijilli and
+        // generator) must not wipe existing lesson-plan data on device.
+        if imported[ProgramKind.lessonPlan.rawValue] == nil {
+            imported[ProgramKind.lessonPlan.rawValue] = snapshots[ProgramKind.lessonPlan.rawValue] ?? [:]
+        }
         for kind in ProgramKind.allCases {
-            imported[kind.rawValue]?.removeValue(forKey: Self.publishKeyStorageKey)
-            if let existingKey {
-                imported[kind.rawValue]?[Self.publishKeyStorageKey] = existingKey
+            for secretKey in Self.secretStorageKeys {
+                imported[kind.rawValue]?.removeValue(forKey: secretKey)
             }
+            if let existingPublishKey {
+                imported[kind.rawValue]?[Self.publishKeyStorageKey] = existingPublishKey
+            }
+        }
+        if let existingGeminiKey {
+            var lp = imported[ProgramKind.lessonPlan.rawValue] ?? [:]
+            lp[Self.geminiKeyStorageKey] = existingGeminiKey
+            imported[ProgramKind.lessonPlan.rawValue] = lp
         }
         // Apply and persist as one step. If the persist fails, roll
         // the in-memory state back to the pre-import state and
@@ -886,13 +910,24 @@ final class AppStore: ObservableObject {
                 userInfo: [NSLocalizedDescriptionKey: "النسخة الاحتياطية فيها قسم غير معروف، فلم تُستبدل بياناتك."]
             )
         }
+        let requiredSections: Set<ProgramKind> = [.sijilli, .generator]
         var imported: [String: [String: String]] = [:]
         for kind in ProgramKind.allCases {
-            guard let raw = programs[kind.rawValue] as? [String: Any] else {
+            guard let sectionValue = programs[kind.rawValue] else {
+                if requiredSections.contains(kind) {
+                    throw NSError(
+                        domain: "RaadTeacher",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "النسخة الاحتياطية ناقصة: قسم \(kind.title) غير موجود."]
+                    )
+                }
+                continue
+            }
+            guard let raw = sectionValue as? [String: Any] else {
                 throw NSError(
                     domain: "RaadTeacher",
                     code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "النسخة الاحتياطية ناقصة: قسم \(kind.title) غير موجود."]
+                    userInfo: [NSLocalizedDescriptionKey: "النسخة الاحتياطية تالفة: قسم \(kind.title) بصيغة غير صحيحة."]
                 )
             }
             var values: [String: String] = [:]
@@ -965,7 +1000,7 @@ final class AppStore: ObservableObject {
     ) -> Bool {
         for (_, values) in snapshots {
             for (key, value) in values {
-                if key == publishKeyStorageKey {
+                if secretStorageKeys.contains(key) {
                     continue
                 }
                 if !isSemanticallyEmptyValue(value) { return false }
@@ -1323,16 +1358,16 @@ final class AppStore: ObservableObject {
     nonisolated private static func combinedBackupData(
         from snapshots: [String: [String: String]]
     ) throws -> Data {
-        // Always include both programs, even one never opened yet:
-        // import rightly rejects a backup missing a section, so an
-        // export containing only the used program would be a backup
-        // that can never be restored.
+        // Always include all programs, even one never opened yet:
+        // export stays complete and restorable across all 3 apps.
         var programs: [String: [String: String]] = [:]
         for kind in ProgramKind.allCases {
             var values = snapshots[kind.rawValue] ?? [:]
-            // Never let the publish credential ride along in a file
+            // Never let device credentials ride along in a file
             // meant to be shared, saved in Files, or sent for safekeeping.
-            values.removeValue(forKey: publishKeyStorageKey)
+            for secretKey in secretStorageKeys {
+                values.removeValue(forKey: secretKey)
+            }
             programs[kind.rawValue] = values
         }
         let object: [String: Any] = [
@@ -1562,7 +1597,8 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         let name = url.deletingPathExtension().lastPathComponent
-        guard ["generator", "sijilli"].contains(name),
+        let allowedResources = Set(ProgramKind.allCases.map(\.resourceName))
+        guard allowedResources.contains(name),
               let fileURL = Bundle.main.url(forResource: name, withExtension: "html"),
               let data = try? Data(contentsOf: fileURL) else {
             let response = HTTPURLResponse(

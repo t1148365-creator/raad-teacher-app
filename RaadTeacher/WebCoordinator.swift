@@ -729,12 +729,13 @@ enum BridgeScript {
             // storage: a full register must never be the reason the
             // key is asked for on every publish, which is exactly the
             // failure the preview hit before its shell owned the key.
-            var EXEMPT = "\(AppStore.publishKeyStorageKey)";
+            var EXEMPT = ["\(AppStore.publishKeyStorageKey)", "\(AppStore.geminiKeyStorageKey)"];
+            function isExempt(key) { return EXEMPT.indexOf(key) !== -1; }
             function setValue(key, value) {
               var old = Object.prototype.hasOwnProperty.call(data, key)
                 ? key.length + data[key].length : 0;
               var next = total - old + key.length + value.length;
-              if (persistent && key !== EXEMPT && next > LIMIT && next > total) {
+              if (persistent && !isExempt(key) && next > LIMIT && next > total) {
                 var err = new Error("Storage quota exceeded");
                 err.name = "QuotaExceededError";
                 throw err;
@@ -767,14 +768,18 @@ enum BridgeScript {
                 removeValue(String(key));
               },
               clear: function() {
-                var kept = persistent && Object.prototype.hasOwnProperty.call(data, EXEMPT)
-                  ? data[EXEMPT] : null;
+                var kept = {};
+                if (persistent) {
+                  EXEMPT.forEach(function(k) {
+                    if (Object.prototype.hasOwnProperty.call(data, k)) kept[k] = data[k];
+                  });
+                }
                 Object.keys(data).forEach(function(key) { delete data[key]; });
                 total = 0;
-                if (kept !== null) {
-                  data[EXEMPT] = kept;
-                  total = EXEMPT.length + kept.length;
-                }
+                Object.keys(kept).forEach(function(k) {
+                  data[k] = kept[k];
+                  total += k.length + kept[k].length;
+                });
                 if (persistent) post({type: "storage-clear"});
               }
             };
@@ -844,12 +849,26 @@ enum BridgeScript {
               post({type: "share-error", reason: "too-large"});
               return;
             }
+            var extByMime = {
+              "application/pdf": ".pdf",
+              "image/png": ".png",
+              "image/jpeg": ".jpg",
+              "application/json": ".json"
+            };
+            var mime = String(blob.type || "").split(";")[0].trim().toLowerCase();
+            var fallback = (blob instanceof File && blob.name) || "RaadTeacher-file";
+            var resolvedName = filename || fallback;
+            var dotIdx = resolvedName.lastIndexOf(".");
+            var extPart = dotIdx > 0 ? resolvedName.slice(dotIdx + 1) : "";
+            var hasExt = extPart.length >= 2 && extPart.length <= 5 && /^[a-z0-9]+$/i.test(extPart);
+            if ((!hasExt || resolvedName === "RaadTeacher-file") && extByMime[mime]) {
+              resolvedName = (hasExt ? resolvedName.slice(0, dotIdx) : resolvedName) + extByMime[mime];
+            }
             var file = blob;
             // A download anchor may rename a File blob; respect that
             // custom filename instead of keeping the blob's own name.
-            if (!(blob instanceof File) || (filename && blob.name !== filename)) {
-              var fallback = (blob instanceof File && blob.name) || "RaadTeacher-file";
-              file = new File([blob], filename || fallback, {
+            if (!(blob instanceof File) || (resolvedName && blob.name !== resolvedName)) {
+              file = new File([blob], resolvedName, {
                 type: blob.type || "application/octet-stream"
               });
             }
