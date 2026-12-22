@@ -27,21 +27,28 @@ jobs:
           gunzip -c /tmp/generator.html.gz > RaadTeacher/Resources/generator.html
           base64 -D -i RaadTeacher/Resources/sijilli.html.gz.b64 -o /tmp/sijilli.html.gz
           gunzip -c /tmp/sijilli.html.gz > RaadTeacher/Resources/sijilli.html
-          rm RaadTeacher/Resources/generator.html.gz.b64 RaadTeacher/Resources/sijilli.html.gz.b64
+          base64 -D -i RaadTeacher/Resources/lesson-plan.html.gz.b64 -o /tmp/lesson-plan.html.gz
+          gunzip -c /tmp/lesson-plan.html.gz > RaadTeacher/Resources/lesson-plan.html
+          rm RaadTeacher/Resources/generator.html.gz.b64 RaadTeacher/Resources/sijilli.html.gz.b64 RaadTeacher/Resources/lesson-plan.html.gz.b64
           test -s RaadTeacher/Resources/generator.html
           test -s RaadTeacher/Resources/sijilli.html
+          test -s RaadTeacher/Resources/lesson-plan.html
           grep -qi '</html>' RaadTeacher/Resources/generator.html
           grep -qi '</html>' RaadTeacher/Resources/sijilli.html
-          # 1.0.13 sync guards: Sijilli 1.2.2 with both publish
+          grep -qi '</html>' RaadTeacher/Resources/lesson-plan.html
+          # 1.0.14 sync guards: Sijilli 1.2.2 with both publish
           # buttons, the generator on the native localStorage the
           # bridge provides (never the browser preview's object),
-          # and no credential baked into either program.
+          # lesson-plan 1.8.4 standalone offline bundle (zero Hatch
+          # SDK references), and no credential baked into any program.
           grep -q 'الإصدار 1.2.2' RaadTeacher/Resources/sijilli.html
           grep -q 'btn-telegram-publish' RaadTeacher/Resources/sijilli.html
           grep -q 'مشاركة (واتساب وغيره)' RaadTeacher/Resources/sijilli.html
           grep -q 'localStorage.getItem' RaadTeacher/Resources/generator.html
           ! grep -q '__raadStorage' RaadTeacher/Resources/generator.html
-          ! grep -qE '[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}' RaadTeacher/Resources/generator.html RaadTeacher/Resources/sijilli.html
+          grep -q 'الخطة اليومية والسنوية' RaadTeacher/Resources/lesson-plan.html
+          ! grep -q '@hatch/space-sdk' RaadTeacher/Resources/lesson-plan.html
+          ! grep -qE '[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}' RaadTeacher/Resources/generator.html RaadTeacher/Resources/sijilli.html RaadTeacher/Resources/lesson-plan.html
           ls -lh RaadTeacher/Resources/
 
       - name: Generate app icon
@@ -104,61 +111,65 @@ jobs:
           APP_PATH="build/Build/Products/Release-iphoneos/RaadTeacher.app"
           test -f "$APP_PATH/generator.html"
           test -f "$APP_PATH/sijilli.html"
-          test "$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")" = "1.0.13"
-          test "$(plutil -extract CFBundleVersion raw "$APP_PATH/Info.plist")" = "14"
+          test -f "$APP_PATH/lesson-plan.html"
+          test "$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")" = "1.0.14"
+          test "$(plutil -extract CFBundleVersion raw "$APP_PATH/Info.plist")" = "15"
           test "$(plutil -extract CFBundleIdentifier raw "$APP_PATH/Info.plist")" = "com.raad.teacher"
           plutil -extract NSCameraUsageDescription raw "$APP_PATH/Info.plist" >/dev/null
           plutil -extract NSPhotoLibraryUsageDescription raw "$APP_PATH/Info.plist" >/dev/null
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -r RaadTeacher-1.0.13-unsigned.ipa Payload
-          ls -lh RaadTeacher-1.0.13-unsigned.ipa
+          zip -r RaadTeacher-1.0.14-unsigned.ipa Payload
+          ls -lh RaadTeacher-1.0.14-unsigned.ipa
 
       - name: Verify IPA contents
         run: |
           python3 - <<'PY'
           import hashlib, json, plistlib, re, zipfile
-          z = zipfile.ZipFile("RaadTeacher-1.0.13-unsigned.ipa")
+          z = zipfile.ZipFile("RaadTeacher-1.0.14-unsigned.ipa")
           names = z.namelist()
           lines = []
           def check(label, ok, detail=""):
               lines.append(f"{'PASS' if ok else 'FAIL'} {label} {detail}".strip())
               assert ok, label
           app = "Payload/RaadTeacher.app/"
-          for name in ["generator.html", "sijilli.html", "Info.plist", "RaadTeacher"]:
+          for name in ["generator.html", "sijilli.html", "lesson-plan.html", "Info.plist", "RaadTeacher"]:
               check(f"contains {name}", app + name in names)
           check("no base64 resources shipped", not any(n.endswith(".b64") for n in names))
           info = plistlib.loads(z.read(app + "Info.plist"))
-          check("version", info.get("CFBundleShortVersionString") == "1.0.13", info.get("CFBundleShortVersionString"))
-          check("build", info.get("CFBundleVersion") == "14", info.get("CFBundleVersion"))
+          check("version", info.get("CFBundleShortVersionString") == "1.0.14", info.get("CFBundleShortVersionString"))
+          check("build", info.get("CFBundleVersion") == "15", info.get("CFBundleVersion"))
           check("bundle id", info.get("CFBundleIdentifier") == "com.raad.teacher")
-          for name in ["generator.html", "sijilli.html"]:
+          for name in ["generator.html", "sijilli.html", "lesson-plan.html"]:
               inside = z.read(app + name)
               source = open(f"RaadTeacher/Resources/{name}", "rb").read()
               check(f"{name} matches synced source", inside == source,
                     f"{len(inside)} bytes md5={hashlib.md5(inside).hexdigest()}")
           gen = z.read(app + "generator.html").decode("utf-8")
           sij = z.read(app + "sijilli.html").decode("utf-8")
+          lp = z.read(app + "lesson-plan.html").decode("utf-8")
           bank = json.loads(re.search(r'window\.__BIOLOGY_STANDALONE__=(\{.*?\});?\s*</script>', gen, re.S).group(1))
           q = bank["questions"]
           check("question bank", len(q) == 5935, str(len(q)))
           check("zero unsolved", sum(1 for x in q if x.get("needsAnswer")) == 0
                 and sum(1 for x in q if not str(x.get("a") or "").strip()) == 0)
           check("sijilli 1.2.2 buttons", "btn-telegram-publish" in sij and "مشاركة (واتساب وغيره)" in sij)
-          check("no bot token", not re.search(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}", gen + sij))
+          check("lesson-plan marker", "الخطة اليومية والسنوية" in lp and "@hatch/space-sdk" not in lp)
+          check("cross-app bridge markers", "__raadReceiveIntent" in gen and "remedial-alert" in sij and "openExamScope" in lp)
+          check("no bot token or gemini key", not re.search(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}", gen + sij + lp))
           check("sijilli ships empty", '"classes"' in sij and "removeItem(\"sijilli-portable-v1\")" not in sij)
           lines.append(f"IPA entries: {len(names)}")
           open("ipa-report.txt", "w").write("\n".join(lines) + "\n")
           print("\n".join(lines))
           PY
-          shasum -a 256 RaadTeacher-1.0.13-unsigned.ipa >> ipa-report.txt
-          wc -c RaadTeacher-1.0.13-unsigned.ipa >> ipa-report.txt
+          shasum -a 256 RaadTeacher-1.0.14-unsigned.ipa >> ipa-report.txt
+          wc -c RaadTeacher-1.0.14-unsigned.ipa >> ipa-report.txt
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: RaadTeacher-ipa
-          path: RaadTeacher-1.0.13-unsigned.ipa
+          path: RaadTeacher-1.0.14-unsigned.ipa
           if-no-files-found: error
 
       - name: Publish private release
@@ -166,8 +177,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0.13 >/dev/null 2>&1 || gh release create v1.0.13 --title "RaadTeacher 1.0.13" --notes "Private AltStore build for Raad."
-          gh release upload v1.0.13 RaadTeacher-1.0.13-unsigned.ipa --clobber
+          gh release view v1.0.14 >/dev/null 2>&1 || gh release create v1.0.14 --title "RaadTeacher 1.0.14" --notes "Private AltStore build for Raad (includes offline lesson-plan 1.8.4 and Step C cross-app smart bridges)."
+          gh release upload v1.0.14 RaadTeacher-1.0.14-unsigned.ipa --clobber
 
       - name: Record build status
         if: always()
@@ -196,10 +207,10 @@ jobs:
           # locally; the release asset alone is not reachable from
           # the connector. Private repository, same contents as the
           # release.
-          if [ -f RaadTeacher-1.0.13-unsigned.ipa ]; then
+          if [ -f RaadTeacher-1.0.14-unsigned.ipa ]; then
             mkdir -p dist
-            cp RaadTeacher-1.0.13-unsigned.ipa dist/
-            git add dist/RaadTeacher-1.0.13-unsigned.ipa
+            cp RaadTeacher-1.0.14-unsigned.ipa dist/
+            git add dist/RaadTeacher-1.0.14-unsigned.ipa
           fi
           git add BUILD_STATUS.md
           git commit -m "[skip ci] Record build status" || exit 0

@@ -18,8 +18,9 @@ node_modules/
 .space-build-cvm/
 client/dist/
 client/dist-cvm/
+dist/
 server/dist/
 audits/
 .harness/
 .bun-cache/
-*.tsbuildinfo
+*.tsbuildinfo*

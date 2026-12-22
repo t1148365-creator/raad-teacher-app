@@ -8,7 +8,7 @@ import WebKit
 /// version must match MARKETING_VERSION in project.yml; each
 /// program carries its own version, shown next to its own name.
 enum AppVersion {
-    static let app = "1.0.13"
+    static let app = "1.0.14"
 }
 
 extension Color {
@@ -38,6 +38,7 @@ struct RaadTeacherApp: App {
 enum ProgramKind: String, CaseIterable, Identifiable {
     case sijilli
     case generator
+    case lessonPlan = "lesson-plan"
 
     var id: String { rawValue }
 
@@ -45,6 +46,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
         switch self {
         case .sijilli: return "سجلّي"
         case .generator: return "مولّد الأسئلة"
+        case .lessonPlan: return "الخطة اليومية"
         }
     }
 
@@ -54,6 +56,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
         switch self {
         case .sijilli: return "1.2.2"
         case .generator: return "1.3.4"
+        case .lessonPlan: return "1.8.4"
         }
     }
 
@@ -61,6 +64,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
         switch self {
         case .sijilli: return "درجات الطلاب للصفوف الستة"
         case .generator: return "أسئلة الأحياء والحلول للطباعة"
+        case .lessonPlan: return "خطط دروس الأحياء اليومية والسنوية"
         }
     }
 
@@ -68,6 +72,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
         switch self {
         case .sijilli: return "list.clipboard.fill"
         case .generator: return "doc.text.fill"
+        case .lessonPlan: return "doc.richtext.fill"
         }
     }
 
@@ -75,6 +80,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
         switch self {
         case .sijilli: return "sijilli"
         case .generator: return "generator"
+        case .lessonPlan: return "lesson-plan"
         }
     }
 }
@@ -135,18 +141,17 @@ struct ActivityView: UIViewControllerRepresentable {
 struct ContentView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var selected: ProgramKind?
     @State private var importingBackup = false
     @State private var confirmingClearPublishKey = false
     @State private var message: String?
 
     var body: some View {
         Group {
-            if let selected {
+            if let selected = store.activeKind {
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
                         Button {
-                            self.selected = nil
+                            store.activeKind = nil
                         } label: {
                             Label("الرئيسية", systemImage: "house.fill")
                                 .font(.headline)
@@ -184,9 +189,6 @@ struct ContentView: View {
             } else {
                 home
             }
-        }
-        .onChange(of: selected) { _, newValue in
-            store.activeKind = newValue
         }
         .sheet(item: $store.shareItem, onDismiss: {
             store.handleShareSheetDismissed()
@@ -255,7 +257,7 @@ struct ContentView: View {
 
                     ForEach(ProgramKind.allCases) { kind in
                         Button {
-                            selected = kind
+                            store.activeKind = kind
                         } label: {
                             HStack(spacing: 16) {
                                 Image(systemName: kind.symbol)
@@ -322,7 +324,7 @@ struct ContentView: View {
                         .accessibilityLabel(store.publishKeySaved
                                             ? "رمز نشر تيليغرام محفوظ على هذا الجهاز"
                                             : "رمز نشر تيليغرام غير محفوظ")
-                        Text("لا يظهر الرمز هنا ولا يدخل النسخ الاحتياطية. يُدخل مرة واحدة عند النشر من أيٍّ من البرنامجين، فيعمل في الاثنين ويبقى محفوظًا بعد استيراد نسخة احتياطية.")
+                        Text("لا يظهر الرمز هنا ولا يدخل النسخ الاحتياطية. يُدخل مرة واحدة عند النشر من سجلّي أو مولّد الأسئلة، فيعمل في الاثنين ويبقى محفوظًا بعد استيراد نسخة احتياطية.")
                             .font(.subheadline)
                             .foregroundStyle(Color.primary.opacity(0.8))
                             .multilineTextAlignment(.center)
@@ -349,7 +351,7 @@ struct ContentView: View {
                     VStack(spacing: 12) {
                         Text("النسخة الاحتياطية")
                             .font(.headline)
-                        Text("صدّر نسخة واحدة لبيانات البرنامجين واحفظها في الملفات، حتى تبقى بياناتك محفوظة لو انتهى تصريح التطبيق.")
+                        Text("صدّر نسخة واحدة لبيانات البرامج الثلاثة واحفظها في الملفات، حتى تبقى بياناتك محفوظة لو انتهى تصريح التطبيق.")
                             .font(.subheadline)
                             .foregroundStyle(Color.primary.opacity(0.8))
                             .multilineTextAlignment(.center)
@@ -401,7 +403,7 @@ struct ContentView: View {
                 }
                 Button("إلغاء", role: .cancel) {}
             } message: {
-                Text("سيُطلب إدخال الرمز من جديد عند النشر من أيٍّ من البرنامجين. بيانات البرنامجين لا تتأثر.")
+                Text("سيُطلب إدخال الرمز من جديد عند النشر من سجلّي أو مولّد الأسئلة. بيانات البرامج لا تتأثر.")
             }
         }
     }

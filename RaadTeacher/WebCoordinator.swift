@@ -10,6 +10,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
 
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var hasCommittedLocalPage = false
+    private(set) var hasFinishedLocalPage = false
     /// Hidden view rendering a subframe document (student summary)
     /// for printing; retained until the print sheet finishes.
     private var printWebView: WKWebView?
@@ -138,8 +139,57 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
                     message: "الرابط غير صالح."
                 )
             }
+        case "cross-app-intent":
+            handleCrossAppIntent(from: body)
         default:
             break
+        }
+    }
+
+    private func handleCrossAppIntent(from body: [String: Any]) {
+        guard let payload = body["payload"] as? [String: Any],
+              let action = payload["action"] as? String,
+              let gradeNum = payload["grade"] as? NSNumber else {
+            return
+        }
+        let grade = gradeNum.intValue
+        guard (1...6).contains(grade) else { return }
+        let rawType = (payload["suggestedType"] as? String ?? "كوز")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let suggestedType = (rawType == "شهري") ? "شهري" : "كوز"
+
+        if action == "openExamScope", kind == .lessonPlan {
+            let rawChapter = (payload["chapter"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawChapter.isEmpty else { return }
+            let chapter = String(rawChapter.prefix(120))
+            let rawTopics = payload["topics"] as? [String] ?? []
+            let topics: [String] = Array(
+                rawTopics
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && $0 != "مراجعة الفصل" }
+                    .prefix(30)
+                    .map { String($0.prefix(120)) }
+            )
+            let clean: [String: Any] = [
+                "action": "openExamScope",
+                "grade": grade,
+                "chapter": chapter,
+                "topics": topics,
+                "suggestedType": suggestedType
+            ]
+            store?.routeCrossAppIntent(sanitizedPayload: clean)
+        } else if action == "openRemedialQuiz", kind == .sijilli {
+            let rawPeriod = (payload["periodLabel"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let periodLabel = String(rawPeriod.prefix(80))
+            let clean: [String: Any] = [
+                "action": "openRemedialQuiz",
+                "grade": grade,
+                "periodLabel": periodLabel,
+                "suggestedType": "كوز"
+            ]
+            store?.routeCrossAppIntent(sanitizedPayload: clean)
         }
     }
 
@@ -448,6 +498,7 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         if webView === self.webView,
            webView.url?.scheme?.lowercased() == "raadteacher", webView.url?.path == localPagePath {
             hasCommittedLocalPage = true
+            hasFinishedLocalPage = false
         }
     }
 
@@ -455,12 +506,14 @@ final class WebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScri
         if webView === self.webView,
            webView.url?.scheme?.lowercased() == "raadteacher",
            webView.url?.path == localPagePath {
+            hasFinishedLocalPage = true
             // The snapshot this page started with was captured when
             // the web view was created; a publish key the other
             // program saved (or lost) in the moments since must not
             // leave this page asking for a key that is on the device,
             // or publishing with one the worker already refused.
             store?.pushPublishKey(to: kind)
+            store?.deliverPendingIntentIfReady(for: kind)
             return
         }
         guard webView === printWebView, !printSheetPresented else { return }
@@ -705,6 +758,11 @@ enum BridgeScript {
           function post(message) {
             try { window.webkit.messageHandlers.raadBridge.postMessage(message); } catch (e) {}
           }
+          window.__raadBridgeSendIntent = function(payload) {
+            if (!payload || typeof payload !== "object") return false;
+            post({type: "cross-app-intent", payload: payload});
+            return true;
+          };
 
           function makeStorage(data, persistent) {
             // Bound persistent storage so a backup of both programs
@@ -729,12 +787,13 @@ enum BridgeScript {
             // storage: a full register must never be the reason the
             // key is asked for on every publish, which is exactly the
             // failure the preview hit before its shell owned the key.
-            var EXEMPT = "\(AppStore.publishKeyStorageKey)";
+            var EXEMPT = ["\(AppStore.publishKeyStorageKey)", "\(AppStore.geminiKeyStorageKey)"];
+            function isExempt(key) { return EXEMPT.indexOf(key) !== -1; }
             function setValue(key, value) {
               var old = Object.prototype.hasOwnProperty.call(data, key)
                 ? key.length + data[key].length : 0;
               var next = total - old + key.length + value.length;
-              if (persistent && key !== EXEMPT && next > LIMIT && next > total) {
+              if (persistent && !isExempt(key) && next > LIMIT && next > total) {
                 var err = new Error("Storage quota exceeded");
                 err.name = "QuotaExceededError";
                 throw err;
@@ -767,14 +826,18 @@ enum BridgeScript {
                 removeValue(String(key));
               },
               clear: function() {
-                var kept = persistent && Object.prototype.hasOwnProperty.call(data, EXEMPT)
-                  ? data[EXEMPT] : null;
+                var kept = {};
+                if (persistent) {
+                  EXEMPT.forEach(function(k) {
+                    if (Object.prototype.hasOwnProperty.call(data, k)) kept[k] = data[k];
+                  });
+                }
                 Object.keys(data).forEach(function(key) { delete data[key]; });
                 total = 0;
-                if (kept !== null) {
-                  data[EXEMPT] = kept;
-                  total = EXEMPT.length + kept.length;
-                }
+                Object.keys(kept).forEach(function(k) {
+                  data[k] = kept[k];
+                  total += k.length + kept[k].length;
+                });
                 if (persistent) post({type: "storage-clear"});
               }
             };
@@ -844,12 +907,26 @@ enum BridgeScript {
               post({type: "share-error", reason: "too-large"});
               return;
             }
+            var extByMime = {
+              "application/pdf": ".pdf",
+              "image/png": ".png",
+              "image/jpeg": ".jpg",
+              "application/json": ".json"
+            };
+            var mime = String(blob.type || "").split(";")[0].trim().toLowerCase();
+            var fallback = (blob instanceof File && blob.name) || "RaadTeacher-file";
+            var resolvedName = filename || fallback;
+            var dotIdx = resolvedName.lastIndexOf(".");
+            var extPart = dotIdx > 0 ? resolvedName.slice(dotIdx + 1) : "";
+            var hasExt = extPart.length >= 2 && extPart.length <= 5 && /^[a-z0-9]+$/i.test(extPart);
+            if ((!hasExt || resolvedName === "RaadTeacher-file") && extByMime[mime]) {
+              resolvedName = (hasExt ? resolvedName.slice(0, dotIdx) : resolvedName) + extByMime[mime];
+            }
             var file = blob;
             // A download anchor may rename a File blob; respect that
             // custom filename instead of keeping the blob's own name.
-            if (!(blob instanceof File) || (filename && blob.name !== filename)) {
-              var fallback = (blob instanceof File && blob.name) || "RaadTeacher-file";
-              file = new File([blob], filename || fallback, {
+            if (!(blob instanceof File) || (resolvedName && blob.name !== resolvedName)) {
+              file = new File([blob], resolvedName, {
                 type: blob.type || "application/octet-stream"
               });
             }
