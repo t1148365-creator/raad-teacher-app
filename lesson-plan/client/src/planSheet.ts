@@ -39,10 +39,12 @@ export type SheetHeader = {
   title: string; subtitle: string; leftExtra: string;
   /** اسم المدرسة الموحّد: يُعدَّل من الترويسة وينعكس على كل خطة */
   school: string;
+  /** سطر تذييل/توقيع موحّد اختياري يظهر أسفل خانتي المشرف داخل الإطار الأخضر */
+  footerNote?: string;
 };
 export const DEFAULT_HEADER: SheetHeader = {
   right1: "جمهورية العراق", right2: "وزارة التربية", right3: "",
-  title: "الخطة اليومية", subtitle: "", leftExtra: "", school: "",
+  title: "الخطة اليومية", subtitle: "", leftExtra: "", school: "", footerNote: "",
 };
 
 export const weekday = (iso: string) =>
@@ -392,7 +394,8 @@ function layoutPlan(plan: SheetPlan, headerText: SheetHeader, pt: number, densit
   };
   // أسفل الورقة خانتان قصيرتان بس (طلب raad 2026-12-21): انلغى التاريخ
   // وانقصر الشريط من 15 إلى 9.5 مم حتى تكفي الورقة A4 وحدة براحة
-  const supervisorSeg: Segment = { kind: "supervisor", height: 9.5, gapAfter: 0 };
+  const hasFooter = !!(headerText.footerNote && headerText.footerNote.trim());
+  const supervisorSeg: Segment = { kind: "supervisor", height: hasFooter ? 14.3 : 9.5, gapAfter: 0 };
 
   type Item = { seg: Segment } | { key: string; title: string; lines: Line[] };
   const items: Item[] = [
@@ -654,9 +657,10 @@ function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, page
       // يسار، بسطر منقّط طويل للكتابة اليدوية. التاريخ انلغى نهائيًا،
       // والخطط القديمة تنرسم بنفس الشريط الجديد لأن الرسم من المحتوى.
       const w = contentW / 2;
+      const boxH = 9.5;
       ["اسم المشرف:", "التوقيع:"].forEach((label, i) => {
         const x = contentX + (1 - i) * w;
-        box(x, y, w, seg.height);
+        box(x, y, w, boxH);
         text(label, x + w - 2.5, y + 2.2, 5, pt - 0.5, 600, "#3c463f");
         setFont(pt - 0.5, 600);
         const labelW = ctx.measureText(label).width / s;
@@ -664,11 +668,24 @@ function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, page
         ctx.lineWidth = Math.max(1, 0.22 * s);
         ctx.setLineDash([2.2, 2.2]);
         ctx.beginPath();
-        ctx.moveTo((x + 2.5) * s, (y + seg.height - 2.2) * s);
-        ctx.lineTo((x + w - 4 - labelW) * s, (y + seg.height - 2.2) * s);
+        ctx.moveTo((x + 2.5) * s, (y + boxH - 2.2) * s);
+        ctx.lineTo((x + w - 4 - labelW) * s, (y + boxH - 2.2) * s);
         ctx.stroke();
         ctx.setLineDash([]);
       });
+      const footerNote = headerText.footerNote?.trim();
+      if (footerNote) {
+        text(
+          tidyPunctuation(footerNote),
+          contentX + contentW / 2,
+          y + 10.3,
+          4,
+          9.2,
+          600,
+          "#3c463f",
+          "center",
+        );
+      }
     }
     y += seg.height;
   }

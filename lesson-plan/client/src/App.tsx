@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
+import { ACTION_FIELDS as FIELDS, SafeAreaTopScrim, fileToBase64 } from "./sdkShim";
 import {
 ArrowDown, ArrowRight, ArrowUp, CalendarDays, Check, ChevronDown, Copy, Download, ExternalLink, Eye, FileText, GripVertical, Image as ImageIcon, Layers,
 ChevronLeft, ChevronRight, Loader2, Maximize, MessageCircle, Pencil, Plus, Printer, RefreshCw, Save, Send, Share2, Sparkles, Trash2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
-import { api } from "./api";
+import {
+  api, buildChapterDates, exportStandaloneBackup, getGeminiApiKey, importStandaloneBackup,
+  loadSchedule, saveSchedule, setGeminiApiKey,
+  type ScheduleConfig,
+} from "./api";
 import { loadPdfJs, warmPdfJs, type PdfDoc } from "./pdfLite";
 import {
   DEFAULT_HEADER, canSaveWithPicker, fmtDate, pdfFromRendered, planKey, pngFromRendered,
@@ -19,8 +21,6 @@ import { ByteCache } from "./byteCache";
 import { CURRICULUM, LESSON_TYPES, METHODS, SAMPLES, detectedAnnualGrade, emptyPlan, localAids, localHead, localIntro, localPart, localTail, type PlanData } from "./data";
 import { pointerForIndex, resolvePointer, topicIdAt } from "./pointer";
 import { StoppedError, aiSection, failureReason } from "./genPool";
-
-const FIELDS = actionFields<typeof Actions>();
 
 type Plan = { id: number | null; grade: number; chapter: string; date: string; data: PlanData; sample?: boolean; queueStart?: number; queueMax?: number; genSecs?: number };
 type SectionKey = "specialGoal" | "objectives" | "aids" | "intro" | "presentation" | "evaluation" | "homework";
@@ -250,12 +250,6 @@ function planToText(pl: Plan, school: string): string {
 
 /* ---------- خطة فصل كاملة ---------- */
 
-/** تاريخ بعد N يوم من تاريخ ISO، بحساب محلي لا يزيحه توقيت. */
-const addDaysISO = (iso: string, n: number) => {
-  const d = new Date(`${iso}T12:00:00`);
-  d.setDate(d.getDate() + n);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
 /** تقسيم المواضيع بالتسلسل خططًا متتالية؛ آخر خطة قد تكون أقل. */
 const chunkTopics = (topics: string[], per: number): string[][] => {
   const out: string[][] = [];
@@ -349,17 +343,20 @@ function HeaderSettings({ header, onChange, state, subject }: {
   state: string; subject: string;
 }) {
   const school = header.school;
+  const [geminiDraft, setGeminiDraft] = useState(() => getGeminiApiKey());
+  const [geminiSaved, setGeminiSaved] = useState(() => !!getGeminiApiKey());
+  const [geminiMsg, setGeminiMsg] = useState("");
   const set = (patch: Partial<SheetHeader>) => onChange({ ...header, ...patch });
   const field = (
     label: string, key: keyof SheetHeader, placeholder?: string,
   ) => (
     <label className="block text-xs font-bold text-[var(--dim)]">{label}
-      <input {...FIELDS.saveHeader[key]} value={header[key]} placeholder={placeholder}
+      <input {...FIELDS.saveHeader[key]} value={header[key] ?? ""} placeholder={placeholder}
         aria-label={label} onChange={(e) => set({ [key]: e.target.value })}
         className={`${input} mt-1`} />
     </label>
   );
-  const changed = JSON.stringify({ ...header, school: "" }) !== JSON.stringify(DEFAULT_HEADER);
+  const changed = JSON.stringify({ ...header, school: "", footerNote: header.footerNote ?? "" }) !== JSON.stringify(DEFAULT_HEADER);
   return (
     <div className="pb-4">
       {/* شكلها على الورقة: المناطق الثلاثة بنفس ترتيبها ومحاذاتها */}
@@ -387,6 +384,11 @@ function HeaderSettings({ header, onChange, state, subject }: {
             {header.leftExtra && <p className="text-[11px] font-semibold leading-snug text-[#46534a]">{header.leftExtra}</p>}
           </div>
         </div>
+        {header.footerNote?.trim() && (
+          <p className="mt-2 border-t border-dashed border-[#c3ccc0] pt-1.5 text-center text-[11px] font-semibold text-[#3c463f]">
+            {header.footerNote.trim()}
+          </p>
+        )}
       </div>
 
       <p className="mt-3 text-[13px] font-bold">يمين الورقة</p>
@@ -408,6 +410,13 @@ function HeaderSettings({ header, onChange, state, subject }: {
         {field("اسم المدرسة", "school", "ثانوية… المختلطة")}
         {field("سطر إضافي (اختياري)", "leftExtra", "اسم المدرّس مثلًا")}
       </div>
+      <p className="mt-3.5 text-[13px] font-bold">أسفل الورقة (اختياري)</p>
+      <div className="mt-1.5">
+        {field("تذييل / توقيع أسفل الورقة (اختياري)", "footerNote", "مدرّس المادة: الأستاذ رعد · …")}
+        <p className="mt-1 text-[12px] leading-relaxed text-[var(--dim)]">
+          يظهر سطرًا موحّدًا أسفل خانتي «اسم المشرف» و«التوقيع» داخل الإطار الأخضر. اتركه فارغًا إن ما تحتاجه.
+        </p>
+      </div>
 
       <div className="mt-3.5 flex flex-wrap items-center gap-2">
         <button type="button" disabled={!changed} onClick={() => onChange({ ...DEFAULT_HEADER, school: header.school })}
@@ -417,6 +426,61 @@ function HeaderSettings({ header, onChange, state, subject }: {
         <span role="status" className="text-[12px] font-medium text-[var(--dim)]">
           {state || "أي تعديل ينحفظ وحده وينعكس على خططك الجديدة والمحفوظة من تصدّرها من جديد."}
         </span>
+      </div>
+
+      <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[13px] font-bold">مفتاح Gemini للذكاء الاصطناعي (اختياري)</p>
+          <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${geminiSaved ? "bg-[#0b3b39] text-[#c6e265]" : "bg-[var(--surface)] text-[var(--dim)] border border-[var(--border)]"}`}>
+            {geminiSaved ? "مفعّل (متصل + احتياطي محلي)" : "وضع محلي 100% بلا إنترنت"}
+          </span>
+        </div>
+        <p className="mt-1 text-[12px] leading-relaxed text-[var(--dim)]">
+          بدونه يعمل البرنامج فورًا بالقوالب المحلية دون إنترنت. إن أضفت مفتاحك الشخصي، يبقى محفوظًا على هذا الجهاز فقط ولا يدخل أي نسخة احتياطية أبدًا.
+        </p>
+        <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+          <input
+            type="password"
+            dir="ltr"
+            autoComplete="off"
+            value={geminiDraft}
+            onChange={(e) => setGeminiDraft(e.target.value)}
+            placeholder="AIza…"
+            aria-label="مفتاح Gemini الاختياري"
+            className={`${input} flex-1 font-mono text-[13px]`}
+          />
+          <button
+            type="button"
+            className={btnPrimary}
+            onClick={() => {
+              try {
+                setGeminiApiKey(geminiDraft);
+                const saved = !!getGeminiApiKey();
+                setGeminiSaved(saved);
+                setGeminiMsg(saved ? "انحفظ المفتاح محليًا على هذا الجهاز ✓" : "أُزيل المفتاح — البرنامج يعمل محليًا 100%");
+              } catch {
+                setGeminiMsg("تعذر حفظ المفتاح (تخزين الجهاز ممتلئ أو محجوب).");
+              }
+            }}
+          >
+            <Save size={15} /> حفظ المفتاح
+          </button>
+          {geminiSaved && (
+            <button
+              type="button"
+              className={btn}
+              onClick={() => {
+                setGeminiApiKey("");
+                setGeminiDraft("");
+                setGeminiSaved(false);
+                setGeminiMsg("مُسح المفتاح من هذا الجهاز.");
+              }}
+            >
+              <Trash2 size={15} /> مسح
+            </button>
+          )}
+        </div>
+        {geminiMsg && <p role="status" className="mt-2 text-[12px] font-semibold text-[var(--accent)]">{geminiMsg}</p>}
       </div>
     </div>
   );
@@ -504,6 +568,13 @@ export function App() {
   const [chapterMode, setChapterMode] = useState(restored?.chapterMode ?? false);
   const [perPlan, setPerPlan] = useState(restored?.perPlan ?? 2);
   const [chapterScope, setChapterScope] = useState<"all" | "rest">(restored?.chapterScope ?? "all");
+  const [schedule, setScheduleState] = useState<ScheduleConfig>(() => loadSchedule());
+  const [holidayDraft, setHolidayDraft] = useState("");
+  const setSchedule = (next: ScheduleConfig) => setScheduleState(saveSchedule(next));
+  const [backupMode, setBackupMode] = useState<"merge" | "replace">("merge");
+  const [backupMsg, setBackupMsg] = useState("");
+  const [backupKind, setBackupKind] = useState<"ok" | "err">("ok");
+  const backupFileRef = useRef<HTMLInputElement>(null);
   const [batch, setBatchState] = useState<BatchJob | null>(loadBatch);
   const [batchFile, setBatchFile] = useState<ReadyFile | null>(null);
   const [batchMsg, setBatchMsg] = useState("");
@@ -1070,7 +1141,7 @@ export function App() {
       id: `ch-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, grade, chapter, perPlan, startIndex,
       initialPtr: ptr, topics: chapterTopics, lessonType, lessonNo, section,
       school: header.school, groups,
-      dates: groups.map((_, i) => addDaysISO(date, i)),
+      dates: buildChapterDates(date, groups.length, schedule),
       planIds: groups.map(() => null), titles: groups.map(() => ""),
       failed: [], running: true, stopping: false, current: null, createdAt: Date.now(),
     };
@@ -1296,7 +1367,7 @@ export function App() {
               <p className="text-[22px] font-bold leading-snug">خطة درس الغد،<br />بثلاث خطوات.</p>
               <p className="mt-1 text-[13px] text-white/65">الثالث متوسط والسادس العلمي · على فورمتك الرسمية</p>
             </div>
-            <span className="shrink-0 rounded-full bg-[#c6e265] px-2.5 py-1 text-[11px] font-bold text-[#0b3b39]" dir="ltr">v1.8.3</span>
+            <span className="shrink-0 rounded-full bg-[#c6e265] px-2.5 py-1 text-[11px] font-bold text-[#0b3b39]" dir="ltr">v1.8.4</span>
           </div>
           <nav className="mt-4 flex gap-1 rounded-2xl bg-white/10 p-1" aria-label="أقسام البرنامج">
             {([["new", "خطة جديدة"], ["saved", `خططي${all.data ? ` (${all.data.plans.length})` : ""}`], ["samples", "النموذجان"]] as const).map(([v, l]) => (
@@ -1375,6 +1446,21 @@ export function App() {
               const startIndex = chapterScope === "rest" ? ptr : 0;
               const scopeTopics = chapterTopics.slice(startIndex);
               const groups = chunkTopics(scopeTopics, perPlan);
+              const chapterDates = buildChapterDates(date, groups.length, schedule);
+              const dayNames = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+              const toggleDay = (dayIdx: number) => {
+                const exists = schedule.days.includes(dayIdx);
+                const nextDays = exists
+                  ? schedule.days.filter((d) => d !== dayIdx)
+                  : [...schedule.days, dayIdx].sort((a, b) => a - b);
+                if (nextDays.length === 0) return;
+                setSchedule({ ...schedule, days: nextDays });
+              };
+              const addHoliday = () => {
+                if (!holidayDraft || schedule.holidays.includes(holidayDraft)) return;
+                setSchedule({ ...schedule, holidays: [...schedule.holidays, holidayDraft].sort() });
+                setHolidayDraft("");
+              };
               const runningBatch = !!batch?.running;
               return (
                 <div>
@@ -1414,23 +1500,82 @@ export function App() {
                         <span className="shrink-0 rounded-full bg-[#c6e265]/20 px-3 py-2 text-[13px] font-bold text-[#c6e265]">{weekday(date)}</span>
                       </span>
                     </label>
-                    <p className="mt-1.5 text-[12px] leading-relaxed text-white/65">
-                      كل خطة تالية تتقدم يومًا واحدًا عن اللي قبلها، وتكدر تعدّل تاريخ أي خطة وحدها بعد ما تنولد.
+                    <div className="mt-3 rounded-2xl bg-white/8 p-3">
+                      <p className="text-[12px] font-bold text-white/90">أيام الحصص الأسبوعية (تتوزع التواريخ تلقائيًا):</p>
+                      <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="أيام الحصص الأسبوعية">
+                        {dayNames.map((label, dayIdx) => {
+                          const on = schedule.days.includes(dayIdx);
+                          return (
+                            <button
+                              key={label}
+                              type="button"
+                              aria-pressed={on}
+                              onClick={() => toggleDay(dayIdx)}
+                              className={`min-h-[36px] rounded-xl px-2.5 py-1.5 text-[12px] font-bold transition-colors ${on ? "bg-[#c6e265] text-[#0b3b39]" : "bg-white/10 text-white/75"}`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="mt-2.5">
+                        <p className="text-[12px] font-bold text-white/85">استثناء عطلة رسمية (اختياري):</p>
+                        <div className="mt-1.5 flex gap-2">
+                          <input
+                            type="date"
+                            value={holidayDraft}
+                            onChange={(e) => setHolidayDraft(e.target.value)}
+                            aria-label="تاريخ عطلة مستثناة"
+                            className="min-h-[40px] flex-1 rounded-xl border border-white/25 bg-white px-2.5 py-1.5 text-[13px] font-semibold text-[#122b29] outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={!holidayDraft}
+                            onClick={addHoliday}
+                            className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-white/15 px-3 py-1.5 text-[12px] font-bold text-white disabled:opacity-40"
+                          >
+                            <Plus size={14} /> استثنِ
+                          </button>
+                        </div>
+                        {schedule.holidays.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1.5" aria-label="العطل المستثناة">
+                            {schedule.holidays.map((h) => (
+                              <span key={h} className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white">
+                                {fmtDate(h)}
+                                <button
+                                  type="button"
+                                  aria-label={`إزالة عطلة ${fmtDate(h)}`}
+                                  onClick={() => setSchedule({ ...schedule, holidays: schedule.holidays.filter((x) => x !== h) })}
+                                  className="min-h-0 p-0.5 text-white/80 hover:text-white"
+                                >
+                                  <X size={12} />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <p className="mt-2 text-[12px] leading-relaxed text-white/65">
+                      تتوزع التواريخ على أيام جدولك المختارة ({schedule.days.map((d) => dayNames[d]).join("، ")}){schedule.holidays.length ? ` مع تخطّي ${schedule.holidays.length} ${schedule.holidays.length === 1 ? "عطلة" : "عطل"}` : ""}، وتكدر تعدّل تاريخ أي خطة وحدها بعد ما تنولد.
                     </p>
                   </div>
                   {groups.length > 0 && (
                     <ol className="mt-2.5 space-y-1.5" aria-label="خطط الفصل كما راح تنولد">
-                      {groups.map((g, i) => (
-                        <li key={i} className="flex items-start gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-3">
-                          <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#0b3b39] text-xs font-bold text-[#c6e265]">{i + 1}</span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block text-sm font-semibold leading-snug">{g.join("، ")}</span>
-                            <span className="mt-0.5 block text-[11px] text-[var(--dim)]">
-                              المواضيع {startIndex + i * perPlan + 1}–{startIndex + i * perPlan + g.length} · {weekday(addDaysISO(date, i))} {fmtDate(addDaysISO(date, i))}
+                      {groups.map((g, i) => {
+                        const dIso = chapterDates[i] ?? date;
+                        return (
+                          <li key={i} className="flex items-start gap-2.5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-3">
+                            <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#0b3b39] text-xs font-bold text-[#c6e265]">{i + 1}</span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-sm font-semibold leading-snug">{g.join("، ")}</span>
+                              <span className="mt-0.5 block text-[11px] text-[var(--dim)]">
+                                المواضيع {startIndex + i * perPlan + 1}–{startIndex + i * perPlan + g.length} · {weekday(dIso)} {fmtDate(dIso)}
+                              </span>
                             </span>
-                          </span>
-                        </li>
-                      ))}
+                          </li>
+                        );
+                      })}
                     </ol>
                   )}
                   <details className="group mt-3 rounded-[22px] border border-[var(--border)] bg-[var(--surface)] px-4 py-1">
@@ -1666,6 +1811,169 @@ export function App() {
           </button>
           {annualOpen && <AnnualPanel files={all.data?.annual ?? []} />}
         </section>
+
+        <details className="group mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-1">
+          <summary className="flex cursor-pointer list-none items-center gap-2 py-3.5 font-semibold [&::-webkit-details-marker]:hidden">
+            <Save size={17} className="text-[var(--accent)]" />
+            النسخة الاحتياطية للخطط (JSON)
+            <span className="text-xs font-normal text-[var(--dim)]">تصدير واستيراد بلا أسرار</span>
+            <ChevronDown size={18} className="ms-auto shrink-0 transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="space-y-3 border-t border-[var(--border)] pb-4 pt-3">
+            <p className="text-[12px] leading-relaxed text-[var(--dim)]">
+              تحفظ خططك، الترويسة، اسم المدرسة، مؤشرات التقدم، والجدول الأسبوعي والعطل في ملف JSON مستقل.
+              <b> لا تتضمن أبدًا</b> مفتاح Gemini أو رمز تيليغرام أو التخزين المؤقت.
+            </p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                className={btnPrimary}
+                onClick={() => {
+                  try {
+                    const { json, filename, counts } = exportStandaloneBackup();
+                    const blob = new Blob([json], { type: "application/json" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = filename;
+                    a.style.display = "none";
+                    document.body.appendChild(a);
+                    a.click();
+                    window.setTimeout(() => a.remove(), 1500);
+                    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                    setBackupKind("ok");
+                    setBackupMsg(
+                      `انصدّرت النسخة الاحتياطية (${counts.plans} خطة، ${counts.pointers} مؤشر، ${counts.holidays} عطلة) بلا أي مفاتيح سرية ✓`,
+                    );
+                  } catch {
+                    setBackupKind("err");
+                    setBackupMsg("تعذر تصدير النسخة الاحتياطية.");
+                  }
+                }}
+              >
+                <Download size={16} /> تصدير نسخة احتياطية (JSON)
+              </button>
+              {typeof navigator !== "undefined" && typeof navigator.share === "function" && (
+                <button
+                  type="button"
+                  className={btn}
+                  onClick={() => {
+                    try {
+                      const { json, filename } = exportStandaloneBackup();
+                      const fileObj = new File([json], filename, { type: "application/json" });
+                      const nav = navigator as Navigator & {
+                        canShare?: (d: { files: File[] }) => boolean;
+                        share: (d: { files: File[] }) => Promise<void>;
+                      };
+                      if (nav.canShare && !nav.canShare({ files: [fileObj] })) {
+                        setBackupKind("err");
+                        setBackupMsg("المشاركة غير مدعومة بهذا المتصفح؛ استعمل زر التصدير المباشر.");
+                        return;
+                      }
+                      void nav.share({ files: [fileObj] }).then(
+                        () => {
+                          setBackupKind("ok");
+                          setBackupMsg("تمت مشاركة النسخة الاحتياطية ✓");
+                        },
+                        (e: unknown) => {
+                          const name = (e as { name?: string } | null)?.name ?? "";
+                          if (name === "AbortError") return;
+                          setBackupKind("err");
+                          setBackupMsg("تعذرت فتح المشاركة؛ جرّب زر التصدير المباشر.");
+                        },
+                      );
+                    } catch {
+                      setBackupKind("err");
+                      setBackupMsg("تعذرت مشاركة النسخة الاحتياطية.");
+                    }
+                  }}
+                >
+                  <Share2 size={16} /> مشاركة النسخة
+                </button>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
+              <p className="text-xs font-bold text-[var(--dim)]">استيراد نسخة احتياطية (JSON)</p>
+              <div className="mt-2 grid grid-cols-2 gap-1.5" role="group" aria-label="طريقة استيراد النسخة">
+                <button
+                  type="button"
+                  aria-pressed={backupMode === "merge"}
+                  onClick={() => setBackupMode("merge")}
+                  className={`rounded-xl px-2 py-2 text-xs font-bold ${backupMode === "merge" ? "bg-[#0b3b39] text-[#c6e265]" : "border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"}`}
+                >
+                  دمج مع خططي الحالية
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={backupMode === "replace"}
+                  onClick={() => setBackupMode("replace")}
+                  className={`rounded-xl px-2 py-2 text-xs font-bold ${backupMode === "replace" ? "bg-[#7a1f1f] text-white" : "border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"}`}
+                >
+                  استبدال كامل
+                </button>
+              </div>
+              <button
+                type="button"
+                className={`${btn} mt-2.5 w-full`}
+                onClick={() => backupFileRef.current?.click()}
+              >
+                <Upload size={15} /> اختيار ملف JSON للاستيراد
+              </button>
+              <input
+                ref={backupFileRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                aria-label="ملف النسخة الاحتياطية JSON"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!f) return;
+                  if (
+                    backupMode === "replace" &&
+                    !window.confirm("سيتم استبدال خططك ومؤشراتك وترويستك بالنسخة المختارة (تبقى المفاتيح المحلية كما هي). هل أنت متأكد؟")
+                  ) {
+                    return;
+                  }
+                  void f.text().then(
+                    (raw) => {
+                      try {
+                        const res = importStandaloneBackup(raw, backupMode);
+                        setHeaderEdit(null);
+                        setScheduleState(loadSchedule());
+                        void qc.invalidateQueries({ queryKey: ["all"] });
+                        setBackupKind("ok");
+                        setBackupMsg(
+                          backupMode === "merge"
+                            ? `تم الدمج بنجاح ✓ أُضيفت ${res.mergedAdded} خطة جديدة (المجموع ${res.plans} خطة، ${res.pointers} مؤشر).`
+                            : `تم الاستبدال بنجاح ✓ استُعيدت ${res.plans} خطة و${res.pointers} مؤشر (المفاتيح المحلية بقيت محفوظة).`,
+                        );
+                      } catch (err) {
+                        setBackupKind("err");
+                        setBackupMsg(err instanceof Error ? err.message : "تعذر استيراد النسخة.");
+                      }
+                    },
+                    () => {
+                      setBackupKind("err");
+                      setBackupMsg("تعذرت قراءة الملف المختار.");
+                    },
+                  );
+                }}
+              />
+            </div>
+
+            {backupMsg && (
+              <p
+                role={backupKind === "err" ? "alert" : "status"}
+                className={`rounded-xl px-3 py-2 text-[13px] font-medium ${backupKind === "err" ? "bg-[#7a1f1f] text-white" : "bg-[#0b3b39] text-white"}`}
+              >
+                {backupMsg}
+              </p>
+            )}
+          </div>
+        </details>
+
         <details className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-1">
           <summary className="cursor-pointer list-none py-3 text-sm font-semibold text-[var(--dim)] [&::-webkit-details-marker]:hidden">
             سجل أحداث تشخيصي <span className="text-xs font-normal">(بلا أي محتوى خطط — يفيد إذا صارت مشكلة)</span>
@@ -2310,9 +2618,14 @@ function ZoomPdf({ src, name, fileId }: { src: string; name: string; fileId: num
         {status === "error" && (
           <div dir="rtl" role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-white px-6 text-center">
             <p className="text-sm font-semibold text-[#7a1f1f]">{errMsg}</p>
-            <button type="button" className={btn} onClick={() => { docRef.current = null; setStatus("loading"); setAttempt((a) => a + 1); }}>
-              <RefreshCw size={15} /> إعادة المحاولة
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button type="button" className={btn} onClick={() => { docRef.current = null; setStatus("loading"); setAttempt((a) => a + 1); }}>
+                <RefreshCw size={15} /> إعادة المحاولة
+              </button>
+              <a href={src} download={name} className={`${btnPrimary} no-underline`}>
+                <Download size={15} /> فتح / حفظ الملف
+              </a>
+            </div>
           </div>
         )}
       </div>
