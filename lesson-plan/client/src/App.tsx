@@ -1891,7 +1891,7 @@ export function App() {
           </summary>
           <div className="space-y-3 border-t border-[var(--border)] pb-4 pt-3">
             <p className="text-[12px] leading-relaxed text-[var(--dim)]">
-              تحفظ خططك، الترويسة، اسم المدرسة، مؤشرات التقدم، والجدول الأسبوعي والعطل في ملف JSON مستقل.
+              تحفظ خططك، الترويسة، اسم المدرسة، مؤشرات التقدم، الجدول الأسبوعي والعطل، وملفات الخطة السنوية في ملف JSON مستقل.
               <b> لا تتضمن أبدًا</b> مفتاح Gemini أو رمز تيليغرام أو التخزين المؤقت.
             </p>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1899,26 +1899,28 @@ export function App() {
                 type="button"
                 className={btnPrimary}
                 onClick={() => {
-                  try {
-                    const { json, filename, counts } = exportStandaloneBackup();
-                    const blob = new Blob([json], { type: "application/json" });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement("a");
-                    a.href = url;
-                    a.download = filename;
-                    a.style.display = "none";
-                    document.body.appendChild(a);
-                    a.click();
-                    window.setTimeout(() => a.remove(), 1500);
-                    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-                    setBackupKind("ok");
-                    setBackupMsg(
-                      `انصدّرت النسخة الاحتياطية (${counts.plans} خطة، ${counts.pointers} مؤشر، ${counts.holidays} عطلة) بلا أي مفاتيح سرية ✓`,
-                    );
-                  } catch {
-                    setBackupKind("err");
-                    setBackupMsg("تعذر تصدير النسخة الاحتياطية.");
-                  }
+                  void (async () => {
+                    try {
+                      const { json, filename, counts } = await exportStandaloneBackup();
+                      const blob = new Blob([json], { type: "application/json" });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = filename;
+                      a.style.display = "none";
+                      document.body.appendChild(a);
+                      a.click();
+                      window.setTimeout(() => a.remove(), 1500);
+                      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                      setBackupKind("ok");
+                      setBackupMsg(
+                        `انصدّرت النسخة الاحتياطية (${counts.plans} خطة، ${counts.pointers} مؤشر، ${counts.holidays} عطلة${counts.annual ? `، ${counts.annual} ملف سنوي` : ""})${counts.annualSkipped > 0 ? ` (تُرك ${counts.annualSkipped} ملف سنوي كبير لتجاوز حد 50 ميغابايت)` : ""} بلا أي مفاتيح سرية ✓`,
+                      );
+                    } catch {
+                      setBackupKind("err");
+                      setBackupMsg("تعذر تصدير النسخة الاحتياطية.");
+                    }
+                  })();
                 }}
               >
                 <Download size={16} /> تصدير نسخة احتياطية (JSON)
@@ -1928,34 +1930,36 @@ export function App() {
                   type="button"
                   className={btn}
                   onClick={() => {
-                    try {
-                      const { json, filename } = exportStandaloneBackup();
-                      const fileObj = new File([json], filename, { type: "application/json" });
-                      const nav = navigator as Navigator & {
-                        canShare?: (d: { files: File[] }) => boolean;
-                        share: (d: { files: File[] }) => Promise<void>;
-                      };
-                      if (nav.canShare && !nav.canShare({ files: [fileObj] })) {
-                        setBackupKind("err");
-                        setBackupMsg("المشاركة غير مدعومة بهذا المتصفح؛ استعمل زر التصدير المباشر.");
-                        return;
-                      }
-                      void nav.share({ files: [fileObj] }).then(
-                        () => {
-                          setBackupKind("ok");
-                          setBackupMsg("تمت مشاركة النسخة الاحتياطية ✓");
-                        },
-                        (e: unknown) => {
-                          const name = (e as { name?: string } | null)?.name ?? "";
-                          if (name === "AbortError") return;
+                    void (async () => {
+                      try {
+                        const { json, filename } = await exportStandaloneBackup();
+                        const fileObj = new File([json], filename, { type: "application/json" });
+                        const nav = navigator as Navigator & {
+                          canShare?: (d: { files: File[] }) => boolean;
+                          share: (d: { files: File[] }) => Promise<void>;
+                        };
+                        if (nav.canShare && !nav.canShare({ files: [fileObj] })) {
                           setBackupKind("err");
-                          setBackupMsg("تعذرت فتح المشاركة؛ جرّب زر التصدير المباشر.");
-                        },
-                      );
-                    } catch {
-                      setBackupKind("err");
-                      setBackupMsg("تعذرت مشاركة النسخة الاحتياطية.");
-                    }
+                          setBackupMsg("المشاركة غير مدعومة بهذا المتصفح؛ استعمل زر التصدير المباشر.");
+                          return;
+                        }
+                        void nav.share({ files: [fileObj] }).then(
+                          () => {
+                            setBackupKind("ok");
+                            setBackupMsg("تمت مشاركة النسخة الاحتياطية ✓");
+                          },
+                          (e: unknown) => {
+                            const name = (e as { name?: string } | null)?.name ?? "";
+                            if (name === "AbortError") return;
+                            setBackupKind("err");
+                            setBackupMsg("تعذرت فتح المشاركة؛ جرّب زر التصدير المباشر.");
+                          },
+                        );
+                      } catch {
+                        setBackupKind("err");
+                        setBackupMsg("تعذرت مشاركة النسخة الاحتياطية.");
+                      }
+                    })();
                   }}
                 >
                   <Share2 size={16} /> مشاركة النسخة
@@ -2000,6 +2004,11 @@ export function App() {
                   const f = e.target.files?.[0];
                   e.target.value = "";
                   if (!f) return;
+                  if (f.size > 50 * 1024 * 1024) {
+                    setBackupKind("err");
+                    setBackupMsg("حجم ملف النسخة الاحتياطية أكبر من الحد المسموح (50 ميغابايت).");
+                    return;
+                  }
                   if (
                     backupMode === "replace" &&
                     !window.confirm("سيتم استبدال خططك ومؤشراتك وترويستك بالنسخة المختارة (تبقى المفاتيح المحلية كما هي). هل أنت متأكد؟")
@@ -2007,17 +2016,17 @@ export function App() {
                     return;
                   }
                   void f.text().then(
-                    (raw) => {
+                    async (raw) => {
                       try {
-                        const res = importStandaloneBackup(raw, backupMode);
+                        const res = await importStandaloneBackup(raw, backupMode);
                         setHeaderEdit(null);
                         setScheduleState(loadSchedule());
                         void qc.invalidateQueries({ queryKey: ["all"] });
                         setBackupKind("ok");
                         setBackupMsg(
                           backupMode === "merge"
-                            ? `تم الدمج بنجاح ✓ أُضيفت ${res.mergedAdded} خطة جديدة (المجموع ${res.plans} خطة، ${res.pointers} مؤشر).`
-                            : `تم الاستبدال بنجاح ✓ استُعيدت ${res.plans} خطة و${res.pointers} مؤشر (المفاتيح المحلية بقيت محفوظة).`,
+                            ? `تم الدمج بنجاح ✓ أُضيفت ${res.mergedAdded} خطة جديدة (المجموع ${res.plans} خطة، ${res.pointers} مؤشر${res.annualAdded ? `، ${res.annualAdded} ملف سنوي` : ""}).`
+                            : `تم الاستبدال بنجاح ✓ استُعيدت ${res.plans} خطة و${res.pointers} مؤشر${res.annualAdded ? ` و${res.annualAdded} ملف سنوي` : ""} (المفاتيح المحلية بقيت محفوظة).`,
                         );
                       } catch (err) {
                         setBackupKind("err");

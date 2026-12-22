@@ -755,6 +755,9 @@ enum BridgeScript {
           // Null-prototype store so "__proto__" and friends are
           // ordinary keys, exactly as in real localStorage.
           snapshot = Object.assign(Object.create(null), snapshot);
+          if (!snapshot["\(AppStore.publishKeyStorageKey)"]) {
+            try { if (window.indexedDB && typeof window.indexedDB.deleteDatabase === "function") window.indexedDB.deleteDatabase("raad-telegram-publish"); } catch (e) {}
+          }
           function post(message) {
             try { window.webkit.messageHandlers.raadBridge.postMessage(message); } catch (e) {}
           }

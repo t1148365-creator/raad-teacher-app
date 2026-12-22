@@ -467,7 +467,7 @@
       <h1>برامج الأستاذ raad</h1>
       <p class="subtitle">اختر البرنامج الذي تريد الدخول إليه</p>
       <div class="badges">
-        <span class="pill">الإصدار 1.0.14 · نسخة الويب</span>
+        <span class="pill">الإصدار 1.0.15 · نسخة الويب</span>
         <span class="pill" id="sw-status">جاهز للتصفح</span>
       </div>
       <details class="install-tip">
@@ -513,7 +513,7 @@
         <div class="card-body">
           <div class="card-title-row">
             <span class="card-title">مولّد الأسئلة</span>
-            <span class="card-version">1.3.4</span>
+            <span class="card-version">1.3.6</span>
           </div>
           <div class="card-desc">أسئلة الأحياء والحلول للطباعة</div>
           <div class="card-meta">
@@ -591,12 +591,15 @@
       "use strict";
 
       var TG_KEY = "raad-telegram-publish-key";
+      var TG_IDB_NAME = "raad-telegram-publish";
+      var TG_IDB_STORE = "keys";
       var GEMINI_KEY = "raad-gemini-api-key";
       var SECRET_KEYS = new Set([TG_KEY, GEMINI_KEY]);
       var TRANSIENT_KEYS = new Set(["raad-cross-app-intent-v1"]);
       var EXCLUDED_CACHE_KEYS = new Set(["lkht-gencache-v2"]);
       var ALLOWED_SECTIONS = ["sijilli", "generator", "lesson-plan"];
       var REQUIRED_SECTIONS = ["sijilli", "generator"];
+      var tgIdbSaved = false;
 
       function showBanner(id, text, kind) {
         var el = document.getElementById(id);
@@ -632,14 +635,128 @@
         return typeof v === "string" && v.trim().length > 0;
       }
 
-      function refreshUI() {
-        // Key statuses (boolean only — never display values).
-        var tgSaved = hasNonEmptyKey(TG_KEY);
+      function setTgUi(saved) {
         var tgStatus = document.getElementById("tg-key-status");
         var tgBtn = document.getElementById("btn-clear-tg");
-        tgStatus.textContent = tgSaved ? "محفوظ على هذا الجهاز" : "غير محفوظ";
-        tgStatus.className = "status-chip " + (tgSaved ? "is-saved" : "is-empty");
-        tgBtn.disabled = !tgSaved;
+        tgStatus.textContent = saved ? "محفوظ على هذا الجهاز" : "غير محفوظ";
+        tgStatus.className = "status-chip " + (saved ? "is-saved" : "is-empty");
+        tgBtn.disabled = !saved;
+      }
+
+      function readTelegramKeyExistsInIdb(cb) {
+        if (!window.indexedDB || typeof window.indexedDB.open !== "function") {
+          cb(false);
+          return;
+        }
+        function openRead() {
+          var settled = false;
+          function done(val) {
+            if (!settled) {
+              settled = true;
+              cb(!!val);
+            }
+          }
+          try {
+            var req = window.indexedDB.open(TG_IDB_NAME, 1);
+            req.onupgradeneeded = function () {
+              // Do not create a stray DB just to check whether a key exists.
+              try { req.transaction.abort(); } catch (e) {}
+              done(false);
+            };
+            req.onerror = function () { done(false); };
+            req.onblocked = function () { done(false); };
+            req.onsuccess = function () {
+              var db = req.result;
+              try {
+                if (!db.objectStoreNames.contains(TG_IDB_STORE)) {
+                  db.close();
+                  done(false);
+                  return;
+                }
+                var tx = db.transaction(TG_IDB_STORE, "readonly");
+                var getReq = tx.objectStore(TG_IDB_STORE).get(TG_KEY);
+                getReq.onsuccess = function () {
+                  var ok = typeof getReq.result === "string" && getReq.result.trim().length > 0;
+                  db.close();
+                  done(ok);
+                };
+                getReq.onerror = function () {
+                  db.close();
+                  done(false);
+                };
+              } catch (e) {
+                try { db.close(); } catch (err) {}
+                done(false);
+              }
+            };
+          } catch (e) {
+            done(false);
+          }
+        }
+        if (typeof window.indexedDB.databases === "function") {
+          window.indexedDB.databases().then(function (list) {
+            var exists = Array.isArray(list) && list.some(function (d) { return d && d.name === TG_IDB_NAME; });
+            if (!exists) { cb(false); return; }
+            openRead();
+          }).catch(openRead);
+        } else {
+          openRead();
+        }
+      }
+
+      function clearTelegramIdb() {
+        return new Promise(function (resolve) {
+          if (!window.indexedDB) { resolve(true); return; }
+          function dropDb() {
+            if (typeof window.indexedDB.deleteDatabase !== "function") { resolve(true); return; }
+            try {
+              var del = window.indexedDB.deleteDatabase(TG_IDB_NAME);
+              del.onsuccess = function () { resolve(true); };
+              del.onerror = function () { resolve(false); };
+              del.onblocked = function () { resolve(true); };
+            } catch (e) {
+              resolve(false);
+            }
+          }
+          try {
+            var req = window.indexedDB.open(TG_IDB_NAME, 1);
+            req.onupgradeneeded = function () {
+              try { req.transaction.abort(); } catch (e) {}
+            };
+            req.onerror = function () { dropDb(); };
+            req.onsuccess = function () {
+              var db = req.result;
+              try {
+                if (db.objectStoreNames.contains(TG_IDB_STORE)) {
+                  var tx = db.transaction(TG_IDB_STORE, "readwrite");
+                  tx.objectStore(TG_IDB_STORE).delete(TG_KEY);
+                  tx.oncomplete = function () { db.close(); dropDb(); };
+                  tx.onerror = function () { db.close(); dropDb(); };
+                  return;
+                }
+              } catch (e) {}
+              try { db.close(); } catch (err) {}
+              dropDb();
+            };
+          } catch (e) {
+            dropDb();
+          }
+        });
+      }
+
+      function refreshUI() {
+        // Key statuses (boolean only — never display values).
+        var tgSavedLocal = hasNonEmptyKey(TG_KEY);
+        tgIdbSaved = false;
+        setTgUi(tgSavedLocal);
+        if (!tgSavedLocal) {
+          readTelegramKeyExistsInIdb(function (found) {
+            tgIdbSaved = found;
+            if (found || hasNonEmptyKey(TG_KEY)) {
+              setTgUi(true);
+            }
+          });
+        }
 
         var gmSaved = hasNonEmptyKey(GEMINI_KEY);
         var gmStatus = document.getElementById("gemini-key-status");
@@ -844,14 +961,19 @@
       }
 
       document.getElementById("btn-clear-tg").addEventListener("click", function () {
-        if (!hasNonEmptyKey(TG_KEY)) return;
+        if (!hasNonEmptyKey(TG_KEY) && !tgIdbSaved) return;
         if (!window.confirm("مسح رمز نشر تيليغرام من هذا المتصفح؟\nبيانات الطلاب والخطط والأسئلة لن تتأثر.")) return;
-        if (safeRemove(TG_KEY)) {
-          refreshUI();
-          showBanner("keys-banner", "تم مسح رمز نشر تيليغرام من هذا الجهاز.", "ok");
-        } else {
-          showBanner("keys-banner", "تعذر مسح الرمز من المتصفح.", "err");
-        }
+        var okLocal = safeRemove(TG_KEY);
+        clearTelegramIdb().then(function (okIdb) {
+          tgIdbSaved = false;
+          if (okLocal && okIdb) {
+            refreshUI();
+            showBanner("keys-banner", "تم مسح رمز نشر تيليغرام من هذا الجهاز.", "ok");
+          } else {
+            refreshUI();
+            showBanner("keys-banner", "تعذر مسح الرمز بالكامل من المتصفح.", "err");
+          }
+        });
       });
 
       document.getElementById("btn-clear-gemini").addEventListener("click", function () {

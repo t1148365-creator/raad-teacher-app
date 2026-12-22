@@ -343,7 +343,8 @@ final class AppStore: ObservableObject {
             )
         } else {
             webView.evaluateJavaScript(
-                "try { if (localStorage.getItem(\"\(key)\") !== null) localStorage.removeItem(\"\(key)\"); } catch (e) {}"
+                "try { if (localStorage.getItem(\"\(key)\") !== null) localStorage.removeItem(\"\(key)\"); "
+                + "if (window.indexedDB && typeof window.indexedDB.deleteDatabase === \"function\") window.indexedDB.deleteDatabase(\"raad-telegram-publish\"); } catch (e) {}"
             )
         }
     }

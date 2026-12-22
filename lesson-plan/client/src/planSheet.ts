@@ -675,16 +675,26 @@ function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, page
       });
       const footerNote = headerText.footerNote?.trim();
       if (footerNote) {
-        text(
-          tidyPunctuation(footerNote),
-          contentX + contentW / 2,
-          y + 10.3,
-          4,
-          9.2,
-          600,
-          "#3c463f",
-          "center",
-        );
+        // عرض النص بعرض المحتوى، ويصغر الخط تلقائيًا لحد 6.2 نقطة؛
+        // وإذا بقى أطول (حروف عريضة) ينقص من آخره بثلاث نقاط حتى
+        // لا يخرج عن الإطار الأخضر ولا ينكسر سطر التذييل.
+        const full = tidyPunctuation(footerNote);
+        const maxW = contentW - 3;
+        const widthOf = (v: string, size: number) => {
+          setFont(size, 600);
+          return measureW(ctx, v) / s;
+        };
+        let fSize = 9.2;
+        while (fSize > 6.2 && widthOf(full, fSize) > maxW) {
+          fSize = Math.max(6.2, +(fSize - 0.3).toFixed(2));
+        }
+        let shown = full;
+        if (widthOf(full, fSize) > maxW) {
+          let cut = full.length - 1;
+          while (cut > 4 && widthOf(`${full.slice(0, cut).trimEnd()}…`, fSize) > maxW) cut -= 1;
+          shown = `${full.slice(0, cut).trimEnd()}…`;
+        }
+        text(shown, contentX + contentW / 2, y + 10.3, 4, fSize, 600, "#3c463f", "center");
       }
     }
     y += seg.height;

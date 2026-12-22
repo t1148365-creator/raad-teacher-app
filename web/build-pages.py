@@ -106,15 +106,17 @@ def verify_programs(decoded: dict[str, str]) -> None:
     check("generator zero unsolved", unsolved == 0, str(unsolved))
     check(
         "generator runtime & bridge markers",
-        "__raadReceiveIntent" in gen
+        "1.3.6" in gen
+        and "__raadReceiveIntent" in gen
         and "localStorage.getItem" in gen
         and "__raadStorage" not in gen,
     )
 
     check(
-        "lesson-plan 1.8.4 offline & bridge markers",
+        "lesson-plan 1.8.4 offline, annual backup & bridge markers",
         "الخطة اليومية والسنوية" in lp
         and "openExamScope" in lp
+        and "annualFiles" in lp
         and "@hatch/space-sdk" not in lp,
     )
 

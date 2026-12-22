@@ -157,7 +157,7 @@
 
     var brand = document.createElement("span");
     brand.className = "raad-ws-brand";
-    brand.textContent = "برامج الأستاذ raad · التطبيق 1.0.14";
+    brand.textContent = "برامج الأستاذ raad · التطبيق 1.0.15";
 
     nav.appendChild(links);
     nav.appendChild(brand);

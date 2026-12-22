@@ -96,6 +96,14 @@ export type ScheduleConfig = {
   holidays: string[];
 };
 
+export type AnnualBackupFile = {
+  id: number;
+  grade: number;
+  name: string;
+  contentType: string;
+  dataBase64: string;
+};
+
 export type StandaloneBackup = {
   app: "raad-lesson-plan";
   version: 1;
@@ -105,6 +113,7 @@ export type StandaloneBackup = {
   school: string;
   pointers: Record<string, StoredPointer>;
   schedule: ScheduleConfig;
+  annualFiles?: AnnualBackupFile[];
 };
 
 export const DEFAULT_SCHEDULE: ScheduleConfig = {
@@ -189,7 +198,13 @@ export function setGeminiApiKey(key: string): void {
 
 function normalizeSchedule(raw: unknown): ScheduleConfig {
   const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const rawDays = Array.isArray(obj.days) ? obj.days : DEFAULT_SCHEDULE.days;
+  // توافق خلفي: بعض النسخ المبكرة كانت تخزّن الحقل باسم weekdays
+  const rawDaysSource = Array.isArray(obj.days)
+    ? obj.days
+    : Array.isArray(obj.weekdays)
+      ? obj.weekdays
+      : null;
+  const rawDays = rawDaysSource ?? DEFAULT_SCHEDULE.days;
   const days = Array.from(
     new Set(
       rawDays
@@ -242,18 +257,22 @@ export function buildChapterDates(
   base.setHours(12, 0, 0, 0);
   const out: string[] = [];
   const maxSteps = Math.max(400, count * 60 + 400);
+  const cursor = new Date(base.getTime());
   for (let step = 0; step < maxSteps && out.length < count; step++) {
-    const cur = new Date(base.getTime());
-    cur.setDate(base.getDate() + step);
-    const iso = formatIsoLocal(cur);
-    if (allowed.has(cur.getDay()) && !holidays.has(iso)) {
+    const iso = formatIsoLocal(cursor);
+    if (allowed.has(cursor.getDay()) && !holidays.has(iso)) {
       out.push(iso);
     }
+    cursor.setDate(cursor.getDate() + 1);
   }
-  while (out.length < count) {
-    const cur = new Date(base.getTime());
-    cur.setDate(base.getDate() + out.length);
-    out.push(formatIsoLocal(cur));
+  // شبكة أمان: لو نفدت المحاولات قبل بلوغ العدد (أيام مسموحة نادرة
+  // أو عطل ممتدة) نكمل من اليوم التالي لآخر تاريخ بدل تكرار القديم.
+  let guard = 0;
+  while (out.length < count && guard < count * 4 + 60) {
+    const iso = formatIsoLocal(cursor);
+    if (!out.includes(iso)) out.push(iso);
+    cursor.setDate(cursor.getDate() + 1);
+    guard += 1;
   }
   return out;
 }
@@ -585,11 +604,20 @@ function parseJsonObject(raw: string): Record<string, unknown> {
 
 /* ---------- النسخة الاحتياطية المستقلة بصيغة JSON (بلا أسرار) ---------- */
 
-export function exportStandaloneBackup(): {
+export const MAX_BACKUP_BYTES = 50 * 1024 * 1024;
+const MAX_BACKUP_CHARS = MAX_BACKUP_BYTES;
+
+export async function exportStandaloneBackup(): Promise<{
   json: string;
   filename: string;
-  counts: { plans: number; pointers: number; holidays: number };
-} {
+  counts: {
+    plans: number;
+    pointers: number;
+    holidays: number;
+    annual: number;
+    annualSkipped: number;
+  };
+}> {
   const plans = readPlans();
   const schoolRaw = (lsGet(SCHOOL_KEY) ?? "").trim();
   const school =
@@ -607,6 +635,7 @@ export function exportStandaloneBackup(): {
     school,
     pointers,
     schedule,
+    annualFiles: [],
   };
 
   // تأكيد أمني صارم: لا أسرار ولا تخزين مؤقت داخل النسخة الاحتياطية
@@ -617,6 +646,32 @@ export function exportStandaloneBackup(): {
   delete record[GENCACHE_KEY];
   delete record.gencache;
 
+  // ملفات الخطة السنوية (PDF) تنحفظ مع النسخة الاحتياطية مثلها مثل الخطط،
+  // وبميزانية حجم تخلّي الملف الناتج تحت حد الاستيراد (50 ميغابايت) —
+  // لو الملفات أكبر من الحد تنشال الكبيرة وتُترك الصغيرة.
+  const annualFiles: AnnualBackupFile[] = [];
+  let annualSkipped = 0;
+  let budget = MAX_BACKUP_CHARS - 1024 * 1024 - JSON.stringify(payload, null, 2).length;
+  for (const m of readAnnualMeta().sort((a, b) => b.id - a.id)) {
+    const bin = await idbGetAnnual(m.id);
+    if (!bin || !bin.bytes || bin.bytes.byteLength === 0) continue;
+    const entry: AnnualBackupFile = {
+      id: m.id,
+      grade: m.grade === 6 ? 6 : 3,
+      name: m.name,
+      contentType: m.contentType || bin.contentType || "application/pdf",
+      dataBase64: bytesToBase64(bin.bytes),
+    };
+    const cost = entry.dataBase64.length + JSON.stringify({ ...entry, dataBase64: "" }).length + 16;
+    if (cost > budget) {
+      annualSkipped += 1;
+      continue;
+    }
+    budget -= cost;
+    annualFiles.push(entry);
+  }
+  payload.annualFiles = annualFiles;
+
   const json = JSON.stringify(payload, null, 2);
   const day = formatIsoLocal(new Date());
   return {
@@ -626,14 +681,19 @@ export function exportStandaloneBackup(): {
       plans: plans.length,
       pointers: Object.keys(pointers).length,
       holidays: schedule.holidays.length,
+      annual: annualFiles.length,
+      annualSkipped,
     },
   };
 }
 
-export function importStandaloneBackup(
+export async function importStandaloneBackup(
   rawJson: string,
   mode: "merge" | "replace",
-): { plans: number; pointers: number; mergedAdded: number } {
+): Promise<{ plans: number; pointers: number; mergedAdded: number; annualAdded: number }> {
+  if (rawJson.length > MAX_BACKUP_CHARS) {
+    throw new Error("حجم ملف النسخة الاحتياطية أكبر من الحد المسموح (50 ميغابايت).");
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -686,6 +746,39 @@ export function importStandaloneBackup(
     }
   }
 
+  // ملفات الخطة السنوية داخل النسخة: نتحقق من كل ملف ونفكّ ترميزه مرة واحدة فقط
+  const hasAnnualFilesField = Array.isArray(obj.annualFiles);
+  const incomingAnnual: Array<{
+    id: number;
+    grade: number;
+    name: string;
+    contentType: string;
+    bytes: Uint8Array;
+  }> = [];
+  if (hasAnnualFilesField) {
+    for (const item of obj.annualFiles as unknown[]) {
+      if (!item || typeof item !== "object") continue;
+      const f = item as Record<string, unknown>;
+      if (typeof f.name !== "string" || !f.name.trim()) continue;
+      if (typeof f.dataBase64 !== "string" || f.dataBase64.length === 0) continue;
+      let bytes: Uint8Array;
+      try {
+        bytes = base64ToBytes(f.dataBase64);
+      } catch {
+        continue;
+      }
+      if (bytes.byteLength === 0) continue;
+      incomingAnnual.push({
+        id: typeof f.id === "number" && Number.isFinite(f.id) && f.id > 0 ? Math.trunc(f.id) : 0,
+        grade: f.grade === 6 ? 6 : 3,
+        name: f.name.trim().slice(0, 200),
+        contentType:
+          typeof f.contentType === "string" && f.contentType ? f.contentType : "application/pdf",
+        bytes,
+      });
+    }
+  }
+
   if (mode === "replace") {
     const cleanPlans = incomingPlans.map((p, idx) => ({
       ...p,
@@ -705,10 +798,33 @@ export function importStandaloneBackup(
     if (incomingSchedule) {
       saveSchedule(incomingSchedule);
     }
+
+    // استبدال ملفات الخطة السنوية فقط إن احتوت النسخة على حقل annualFiles
+    // حتى لا تضيع الملفات المحفوظة عند استيراد نسخة قديمة.
+    const replacedAnnual: AnnualMeta[] = [];
+    if (hasAnnualFilesField) {
+      for (const m of readAnnualMeta()) {
+        await idbDeleteAnnual(m.id);
+      }
+      writeAnnualMeta([]);
+      const usedAnnualIds = new Set<number>();
+      let annualNextId = 1;
+      for (const f of incomingAnnual) {
+        let id = f.id > 0 && !usedAnnualIds.has(f.id) ? f.id : annualNextId;
+        while (usedAnnualIds.has(id)) id += 1;
+        usedAnnualIds.add(id);
+        annualNextId = Math.max(annualNextId, id + 1);
+        await idbPutAnnual(id, f.bytes, f.contentType);
+        replacedAnnual.push({ id, grade: f.grade, name: f.name, contentType: f.contentType });
+      }
+      writeAnnualMeta(replacedAnnual);
+    }
+
     return {
       plans: cleanPlans.length,
       pointers: Object.keys(incomingPointers).length,
       mergedAdded: cleanPlans.length,
+      annualAdded: replacedAnnual.length,
     };
   }
 
@@ -791,10 +907,32 @@ export function importStandaloneBackup(
     });
   }
 
+  // الخطة السنوية: تُضاف الملفات الجديدة فقط؛ نفس الصف والاسم تتجاهل
+  const existingAnnual = readAnnualMeta();
+  const seenAnnual = new Set(existingAnnual.map((m) => `${m.grade}|${m.name}`));
+  const mergedAnnual = [...existingAnnual];
+  const usedAnnualIds = new Set(existingAnnual.map((m) => m.id));
+  let annualNextId = existingAnnual.reduce((mx, m) => Math.max(mx, m.id), 0) + 1;
+  let annualAdded = 0;
+  for (const f of incomingAnnual) {
+    const key = `${f.grade}|${f.name}`;
+    if (seenAnnual.has(key)) continue;
+    seenAnnual.add(key);
+    let id = f.id > 0 && !usedAnnualIds.has(f.id) ? f.id : annualNextId;
+    while (usedAnnualIds.has(id)) id += 1;
+    usedAnnualIds.add(id);
+    annualNextId = Math.max(annualNextId, id + 1);
+    await idbPutAnnual(id, f.bytes, f.contentType);
+    mergedAnnual.push({ id, grade: f.grade, name: f.name, contentType: f.contentType });
+    annualAdded += 1;
+  }
+  if (annualAdded > 0) writeAnnualMeta(mergedAnnual);
+
   return {
     plans: finalPlans.length,
     pointers: Object.keys(mergedPointers).length,
     mergedAdded,
+    annualAdded,
   };
 }
 
