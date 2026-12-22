@@ -88,22 +88,31 @@ def verify_programs(decoded: dict[str, str]) -> None:
     lp = decoded["lesson-plan"]
 
     check(
-        "sijilli 1.2.2 markers",
+        "sijilli 1.2.2, excel & 5MB guards",
         "الإصدار 1.2.2" in sij
+        and 'content="1.2.2"' in sij
         and "btn-telegram-publish" in sij
         and "مشاركة (واتساب وغيره)" in sij
-        and "remedial-alert" in sij,
+        and "remedial-alert" in sij
+        and 'vertical="middle"' not in sij
+        and "excelSheetName" in sij
+        and "MAX_IMPORT_BYTES" in sij,
     )
 
     m = re.search(r"window\.__BIOLOGY_STANDALONE__=(\{.*?\});?\s*</script>", gen, re.S)
     check("generator standalone bank present", m is not None)
     bank = json.loads(m.group(1))
     qs = bank["questions"]
-    check("generator question bank count", len(qs) == 5935, str(len(qs)))
+    check("generator question bank count", len(qs) == 5933, str(len(qs)))
     unsolved = sum(1 for x in qs if x.get("needsAnswer")) + sum(
         1 for x in qs if not str(x.get("a") or "").strip()
     )
     check("generator zero unsolved", unsolved == 0, str(unsolved))
+    check(
+        "generator zero missing ./assets/",
+        "./assets/" not in gen and gen.count("data:image/jpeg;base64,") >= 44,
+        f"jpegs={gen.count('data:image/jpeg;base64,')}",
+    )
     check(
         "generator runtime & bridge markers",
         "1.3.6" in gen

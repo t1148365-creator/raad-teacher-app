@@ -2734,7 +2734,12 @@ function AnnualPanel({ files }: { files: { id: number; grade: number; name: stri
       setMsg(`انحفظ ملف الخطة السنوية لل${CURRICULUM[v.grade]!.label} هنا، يطلع لك بس من تفتح هذا القسم.`);
       void qc.invalidateQueries({ queryKey: ["all"] });
     },
-    onError: () => setMsg("ما انرفع الملف. جرّب ملف PDF أصغر أو أعد المحاولة."),
+    onError: (err) =>
+      setMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : "ما انرفع الملف. جرّب ملف PDF أصغر أو أعد المحاولة.",
+      ),
   });
   const pickFile = (f: File) => {
     if (!g) { setMsg("اختر صف الملف أولًا، بعدها ارفعه."); return; }

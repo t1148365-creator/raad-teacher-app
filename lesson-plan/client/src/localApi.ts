@@ -122,7 +122,6 @@ export const DEFAULT_SCHEDULE: ScheduleConfig = {
 };
 
 const memStorage = new Map<string, string>();
-const annualMemBins = new Map<number, { bytes: Uint8Array; contentType: string }>();
 const annualUrlCache = new Map<number, string>();
 
 function lsGet(key: string): string | null {
@@ -457,7 +456,9 @@ async function idbPutAnnual(id: number, bytes: Uint8Array, contentType: string):
         // يسقط للذاكرة فقط عند امتلاء localStorage
       }
     }
-    annualMemBins.set(id, { bytes, contentType });
+    throw new Error(
+      "تعذر حفظ ملف الخطة السنوية على هذا الجهاز (التخزين غير متاح أو ممتلئ)، فلم يُضف الملف. حرّر مساحة أو افتح الصفحة في متصفح عادي ثم أعد المحاولة.",
+    );
   }
 }
 
@@ -497,7 +498,7 @@ async function idbGetAnnual(
       contentType: fallback.contentType || "application/pdf",
     };
   }
-  return annualMemBins.get(id) ?? null;
+  return null;
 }
 
 async function idbDeleteAnnual(id: number): Promise<void> {
@@ -506,7 +507,6 @@ async function idbDeleteAnnual(id: number): Promise<void> {
     URL.revokeObjectURL(cachedUrl);
     annualUrlCache.delete(id);
   }
-  annualMemBins.delete(id);
   lsRemove(`${ANNUAL_BIN_PREFIX}${id}`);
   try {
     const db = await openAnnualDb();
