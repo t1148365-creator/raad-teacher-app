@@ -1442,6 +1442,76 @@ export function App() {
               ))}
             </div>
 
+            {(() => {
+              const nonReviewTopics = chapterTopics.filter((t) => t.trim() !== "مراجعة الفصل");
+              const coveredTopics = chapterTopics
+                .slice(0, Math.min(ptr, chapterTopics.length))
+                .filter((t) => t.trim() !== "مراجعة الفصل");
+              const sendExamScope = (suggestedType: "كوز" | "شهري") => {
+                const payload = {
+                  action: "openExamScope" as const,
+                  grade,
+                  chapter,
+                  topics: coveredTopics,
+                  suggestedType,
+                };
+                const bridge = (window as unknown as { __raadBridgeSendIntent?: (p: unknown) => boolean }).__raadBridgeSendIntent;
+                if (typeof bridge === "function") {
+                  bridge(payload);
+                  return;
+                }
+                try {
+                  localStorage.setItem("raad-cross-app-intent-v1", JSON.stringify({ ...payload, ts: Date.now() }));
+                } catch { /* ignore storage errors in private mode */ }
+                const scopeLines = [
+                  `الصف: ${CURRICULUM[grade]?.label ?? grade}`,
+                  `الفصل: ${chapter}`,
+                  `النوع: ${suggestedType}`,
+                  `المواضيع المغطّاة: ${coveredTopics.length ? coveredTopics.join("، ") : "الفصل كاملًا"}`,
+                ].join("\n");
+                try {
+                  void navigator.clipboard?.writeText(scopeLines);
+                } catch { /* ignore clipboard errors */ }
+                setNotice(
+                  coveredTopics.length
+                    ? `جُهّز ونُسخ نطاق «${chapter}» (${coveredTopics.length} موضوعًا مغطّى · ${suggestedType}) — افتح «مولّد الأسئلة» لتوليد الامتحان.`
+                    : `جُهّز ونُسخ نطاق فصل «${chapter}» كاملًا (${suggestedType}) — افتح «مولّد الأسئلة» لتوليد الامتحان.`,
+                );
+              };
+              return (
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-[var(--text)]">
+                      تحويل سريع إلى مولّد الأسئلة — {chapter}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[var(--dim)]">
+                      {coveredTopics.length > 0
+                        ? `أُنجز ${coveredTopics.length} من ${nonReviewTopics.length} موضوعًا`
+                        : "الفصل كاملًا — لم يتقدّم المؤشر بعد"}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => sendExamScope("كوز")}
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#0b3b39] px-3 py-1.5 text-xs font-bold text-[#c6e265]"
+                    >
+                      <Sparkles size={13} />
+                      {coveredTopics.length > 0 ? "كوز في المغطّى" : "كوز بالفصل"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sendExamScope("شهري")}
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
+                    >
+                      <FileText size={13} />
+                      امتحان شهري
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
             {chapterMode ? (() => {
               const startIndex = chapterScope === "rest" ? ptr : 0;
               const scopeTopics = chapterTopics.slice(startIndex);

@@ -141,18 +141,17 @@ struct ActivityView: UIViewControllerRepresentable {
 struct ContentView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var selected: ProgramKind?
     @State private var importingBackup = false
     @State private var confirmingClearPublishKey = false
     @State private var message: String?
 
     var body: some View {
         Group {
-            if let selected {
+            if let selected = store.activeKind {
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
                         Button {
-                            self.selected = nil
+                            store.activeKind = nil
                         } label: {
                             Label("الرئيسية", systemImage: "house.fill")
                                 .font(.headline)
@@ -190,9 +189,6 @@ struct ContentView: View {
             } else {
                 home
             }
-        }
-        .onChange(of: selected) { _, newValue in
-            store.activeKind = newValue
         }
         .sheet(item: $store.shareItem, onDismiss: {
             store.handleShareSheetDismissed()
@@ -261,7 +257,7 @@ struct ContentView: View {
 
                     ForEach(ProgramKind.allCases) { kind in
                         Button {
-                            selected = kind
+                            store.activeKind = kind
                         } label: {
                             HStack(spacing: 16) {
                                 Image(systemName: kind.symbol)

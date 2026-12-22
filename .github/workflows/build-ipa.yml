@@ -155,6 +155,7 @@ jobs:
                 and sum(1 for x in q if not str(x.get("a") or "").strip()) == 0)
           check("sijilli 1.2.2 buttons", "btn-telegram-publish" in sij and "مشاركة (واتساب وغيره)" in sij)
           check("lesson-plan marker", "الخطة اليومية والسنوية" in lp and "@hatch/space-sdk" not in lp)
+          check("cross-app bridge markers", "__raadReceiveIntent" in gen and "remedial-alert" in sij and "openExamScope" in lp)
           check("no bot token or gemini key", not re.search(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}", gen + sij + lp))
           check("sijilli ships empty", '"classes"' in sij and "removeItem(\"sijilli-portable-v1\")" not in sij)
           lines.append(f"IPA entries: {len(names)}")
@@ -176,7 +177,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0.14 >/dev/null 2>&1 || gh release create v1.0.14 --title "RaadTeacher 1.0.14" --notes "Private AltStore build for Raad (includes offline lesson-plan 1.8.4)."
+          gh release view v1.0.14 >/dev/null 2>&1 || gh release create v1.0.14 --title "RaadTeacher 1.0.14" --notes "Private AltStore build for Raad (includes offline lesson-plan 1.8.4 and Step C cross-app smart bridges)."
           gh release upload v1.0.14 RaadTeacher-1.0.14-unsigned.ipa --clobber
 
       - name: Record build status

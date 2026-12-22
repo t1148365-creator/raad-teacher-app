@@ -16,7 +16,7 @@ final class AppStore: ObservableObject {
     @Published var importInFlight = false
     /// Program currently on screen (nil on home); the other program's
     /// web view is the one released under memory pressure.
-    var activeKind: ProgramKind?
+    @Published var activeKind: ProgramKind?
 
     /// Largest backup import will accept. Export warns above this
     /// instead of silently producing a file that cannot be restored.
@@ -97,6 +97,10 @@ final class AppStore: ObservableObject {
     /// stripped from every backup file that can be shared or browsed.
     static let geminiKeyStorageKey = "raad-gemini-api-key"
     static let secretStorageKeys: Set<String> = [publishKeyStorageKey, geminiKeyStorageKey]
+    /// Transient cross-app handoff payloads must never ride along in
+    /// exported or imported backup files.
+    static let transientStorageKeys: Set<String> = ["raad-cross-app-intent-v1"]
+    private var pendingGeneratorIntentJSON: String?
 
     init() {
         loadSnapshots()
@@ -342,6 +346,38 @@ final class AppStore: ObservableObject {
                 "try { if (localStorage.getItem(\"\(key)\") !== null) localStorage.removeItem(\"\(key)\"); } catch (e) {}"
             )
         }
+    }
+
+    func routeCrossAppIntent(sanitizedPayload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: sanitizedPayload),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        pendingGeneratorIntentJSON = json
+        activeKind = .generator
+        if webViews[.generator] != nil, coordinators[.generator]?.hasFinishedLocalPage == true {
+            deliverPendingIntentIfReady(for: .generator)
+        }
+    }
+
+    func deliverPendingIntentIfReady(for kind: ProgramKind) {
+        guard kind == .generator,
+              let json = pendingGeneratorIntentJSON,
+              let webView = webViews[.generator] else {
+            return
+        }
+        pendingGeneratorIntentJSON = nil
+        let encoded = Data(json.utf8).base64EncodedString()
+        webView.evaluateJavaScript(
+            "(function(){try{"
+            + "var raw=atob(\"\(encoded)\");"
+            + "var bytes=new Uint8Array(raw.length);"
+            + "for(var i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);"
+            + "var payload=JSON.parse(new TextDecoder(\"utf-8\").decode(bytes));"
+            + "if(typeof window.__raadReceiveIntent===\"function\"){window.__raadReceiveIntent(payload);return true;}"
+            + "window.__raadPendingIntent=payload;return true;"
+            + "}catch(e){return false;}})();"
+        )
     }
 
     /// One key for both programs after loading. The generator wins
@@ -768,8 +804,8 @@ final class AppStore: ObservableObject {
             imported[ProgramKind.lessonPlan.rawValue] = snapshots[ProgramKind.lessonPlan.rawValue] ?? [:]
         }
         for kind in ProgramKind.allCases {
-            for secretKey in Self.secretStorageKeys {
-                imported[kind.rawValue]?.removeValue(forKey: secretKey)
+            for excludedKey in Self.secretStorageKeys.union(Self.transientStorageKeys) {
+                imported[kind.rawValue]?.removeValue(forKey: excludedKey)
             }
             if let existingPublishKey {
                 imported[kind.rawValue]?[Self.publishKeyStorageKey] = existingPublishKey
@@ -1363,10 +1399,10 @@ final class AppStore: ObservableObject {
         var programs: [String: [String: String]] = [:]
         for kind in ProgramKind.allCases {
             var values = snapshots[kind.rawValue] ?? [:]
-            // Never let device credentials ride along in a file
-            // meant to be shared, saved in Files, or sent for safekeeping.
-            for secretKey in secretStorageKeys {
-                values.removeValue(forKey: secretKey)
+            // Never let device credentials or transient cross-app intents
+            // ride along in a file meant to be shared or saved in Files.
+            for excludedKey in secretStorageKeys.union(transientStorageKeys) {
+                values.removeValue(forKey: excludedKey)
             }
             programs[kind.rawValue] = values
         }
