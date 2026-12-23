@@ -138,6 +138,7 @@
   }
 
   function mountBar() {
+    if (window.location.search.indexOf("embedded=1") !== -1) return;
     if (!document.body || document.getElementById("raad-web-shell-bar")) return;
     var active = detectProgram();
     injectStyles();

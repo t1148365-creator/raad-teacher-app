@@ -203,17 +203,89 @@
     }
 
     .program-card.is-opening {
-      opacity: 0.72;
-      pointer-events: none;
+      border-color: var(--brand);
+      background: var(--surface-alt);
     }
 
-    .program-card.is-opening .chevron {
-      animation: card-opening-spin 0.7s linear infinite;
+    .program-viewer {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      display: none;
+      flex-direction: column;
+      background: var(--bg);
     }
 
-    @keyframes card-opening-spin {
-      to { transform: rotate(360deg); }
+    .program-viewer.is-open { display: flex; }
+
+    .program-viewer-bar {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;
+      background: var(--brand);
+      color: #ffffff;
+      box-shadow: 0 2px 12px rgba(13, 50, 44, 0.18);
     }
+
+    .program-viewer-title {
+      flex: 1;
+      min-width: 0;
+      font-weight: 800;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .program-viewer-close {
+      flex: 0 0 auto;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      border-radius: 999px;
+      padding: 7px 14px;
+      font: inherit;
+      font-weight: 800;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .program-viewer-close:active { transform: scale(0.97); }
+
+    .program-viewer-stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      background: var(--bg);
+    }
+
+    .program-frame {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: var(--bg);
+      display: none;
+    }
+
+    .program-frame.is-active { display: block; }
+
+    .program-viewer-loading {
+      position: absolute;
+      inset: 0;
+      display: none;
+      place-items: center;
+      background: var(--bg);
+      color: var(--brand);
+      font-weight: 800;
+      z-index: 2;
+    }
+
+    .program-viewer-loading.is-visible { display: grid; }
+
+    body.program-open { overflow: hidden; }
 
     .program-card:hover {
       transform: translateY(-2px);
@@ -505,7 +577,7 @@
     </header>
 
     <section class="programs" aria-label="البرامج المتاحة">
-      <a class="program-card" href="./sijilli.html">
+      <a class="program-card" href="./sijilli.html" data-program="sijilli" data-title="سجلّي">
         <div class="icon-badge" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="8" y="2" width="8" height="4" rx="1" />
@@ -526,7 +598,7 @@
         <span class="chevron" aria-hidden="true">‹</span>
       </a>
 
-      <a class="program-card" href="./generator.html">
+      <a class="program-card" href="./generator.html" data-program="generator" data-title="مولّد الأسئلة">
         <div class="icon-badge" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -548,7 +620,7 @@
         <span class="chevron" aria-hidden="true">‹</span>
       </a>
 
-      <a class="program-card" href="./lesson-plan.html">
+      <a class="program-card" href="./lesson-plan.html" data-program="lesson-plan" data-title="الخطة اليومية">
         <div class="icon-badge" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
@@ -569,6 +641,16 @@
         <span class="chevron" aria-hidden="true">‹</span>
       </a>
     </section>
+
+    <div class="program-viewer" id="program-viewer" aria-hidden="true">
+      <div class="program-viewer-bar">
+        <div class="program-viewer-title" id="program-viewer-title">برامج الأستاذ raad</div>
+        <button class="program-viewer-close" id="program-viewer-close" type="button">الرئيسية</button>
+      </div>
+      <div class="program-viewer-stage" id="program-viewer-stage">
+        <div class="program-viewer-loading" id="program-viewer-loading">جارٍ فتح البرنامج…</div>
+      </div>
+    </div>
 
     <section class="panel" aria-label="المفاتيح المحلية">
       <h2>حالة المفاتيح المحلية</h2>
@@ -1056,6 +1138,72 @@
         if (f) handleImportFile(f);
       });
 
+      var viewer = document.getElementById("program-viewer");
+      var viewerStage = document.getElementById("program-viewer-stage");
+      var viewerTitle = document.getElementById("program-viewer-title");
+      var viewerLoading = document.getElementById("program-viewer-loading");
+      var frames = {};
+      var activeProgram = "";
+
+      function openProgram(card, pushHistory) {
+        var program = card.getAttribute("data-program");
+        var title = card.getAttribute("data-title") || "برامج الأستاذ raad";
+        if (!program) return;
+        activeProgram = program;
+        viewerTitle.textContent = title;
+        viewer.classList.add("is-open");
+        viewer.setAttribute("aria-hidden", "false");
+        document.body.classList.add("program-open");
+
+        Object.keys(frames).forEach(function (key) {
+          frames[key].classList.toggle("is-active", key === program);
+        });
+
+        var frame = frames[program];
+        if (!frame) {
+          viewerLoading.classList.add("is-visible");
+          frame = document.createElement("iframe");
+          frame.className = "program-frame is-active";
+          frame.title = title;
+          frame.setAttribute("allow", "clipboard-read; clipboard-write; fullscreen");
+          frame.addEventListener("load", function () {
+            if (activeProgram === program) viewerLoading.classList.remove("is-visible");
+          });
+          frames[program] = frame;
+          viewerStage.appendChild(frame);
+          frame.src = card.href + (card.href.indexOf("?") === -1 ? "?" : "&") + "embedded=1";
+        } else {
+          viewerLoading.classList.remove("is-visible");
+        }
+
+        if (pushHistory) {
+          try { history.pushState({ raadProgram: program }, "", "#" + program); } catch (e) {}
+        }
+      }
+
+      function closeProgram() {
+        activeProgram = "";
+        viewer.classList.remove("is-open");
+        viewer.setAttribute("aria-hidden", "true");
+        document.body.classList.remove("program-open");
+        viewerLoading.classList.remove("is-visible");
+      }
+
+      document.getElementById("program-viewer-close").addEventListener("click", function () {
+        if (history.state && history.state.raadProgram) history.back();
+        else closeProgram();
+      });
+
+      window.addEventListener("popstate", function (event) {
+        var program = event.state && event.state.raadProgram;
+        if (!program) {
+          closeProgram();
+          return;
+        }
+        var card = document.querySelector('.program-card[data-program="' + program + '"]');
+        if (card) openProgram(card, false);
+      });
+
       // Immediate touch feedback: the card reacts on pointerdown, before
       // navigation commits, and shows an opening state on click.
       document.querySelectorAll(".program-card").forEach(function (card) {
@@ -1077,10 +1225,10 @@
             card.classList.remove("is-pressed");
           }, { passive: true });
         });
-        card.addEventListener("click", function () {
+        card.addEventListener("click", function (event) {
+          event.preventDefault();
           card.classList.remove("is-pressed");
-          card.classList.add("is-opening");
-          card.setAttribute("aria-busy", "true");
+          openProgram(card, true);
         });
       });
 
