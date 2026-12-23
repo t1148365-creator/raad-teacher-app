@@ -284,7 +284,7 @@
 
     var panel = document.createElement("div");
     panel.id = "raad-error-panel";
-    panel.innerHTML = '<div class="raad-error-card"><h2>بلاغ خطأ</h2><div>اعرض هذا الرمز على Muse أو انسخ البلاغ كاملًا وأرسله لهنا.</div><div class="raad-error-code" id="raad-error-code">لا يوجد خطأ</div><textarea id="raad-error-text" readonly></textarea><input id="raad-error-note" type="text" maxlength="500" placeholder="شنو كنت تسوي من صار الخطأ؟ (اختياري)" style="width:100%;box-sizing:border-box;margin-top:10px;border:1px solid #ccd8d4;border-radius:12px;padding:11px;font:14px Tahoma,sans-serif"><div id="raad-error-status" style="margin-top:8px;font-size:13px;color:#0d6e63"></div><div class="raad-error-actions"><button id="raad-error-send" type="button">إرسال البلاغ لهنا</button><button id="raad-error-copy" type="button">نسخ البلاغ</button><button id="raad-error-share" type="button">مشاركة البلاغ</button><button class="secondary" id="raad-error-close" type="button">إغلاق</button></div></div>';
+    panel.innerHTML = '<div class="raad-error-card"><h2>بلاغ خطأ</h2><div>اعرض هذا الرمز على Muse أو انسخ البلاغ كاملًا وأرسله لهنا.</div><div class="raad-error-code" id="raad-error-code">لا يوجد خطأ</div><textarea id="raad-error-text" readonly></textarea><input id="raad-error-note" type="text" maxlength="500" placeholder="شنو كنت تسوي من صار الخطأ؟ (اختياري)" style="width:100%;box-sizing:border-box;margin-top:10px;border:1px solid #ccd8d4;border-radius:12px;padding:11px;font:14px Tahoma,sans-serif"><div id="raad-error-status" style="margin-top:8px;font-size:13px;color:#0d6e63"></div><div class="raad-error-actions"><button id="raad-error-check" type="button">افحص الآن وأرسل</button><button id="raad-error-test" type="button">سوِّ خطأ تجريبي</button><button id="raad-error-send" type="button">إرسال البلاغ لهنا</button><button id="raad-error-copy" type="button">نسخ البلاغ</button><button id="raad-error-share" type="button">مشاركة البلاغ</button><button class="secondary" id="raad-error-close" type="button">إغلاق</button></div></div>';
 
     document.body.appendChild(button);
     document.body.appendChild(panel);
@@ -302,6 +302,25 @@
     });
     panel.addEventListener("click", function (event) {
       if (event.target === panel) panel.classList.remove("is-open");
+    });
+    document.getElementById("raad-error-check").addEventListener("click", function () {
+      var entry = readErrors()[0];
+      var status = document.getElementById("raad-error-status");
+      if (!entry) { status.textContent = "فحصت الآن: ماكو خطأ مسجل."; return; }
+      status.textContent = "فحصت الآن، دا أرسل آخر خطأ " + entry.code + "...";
+      sendReport(entry, document.getElementById("raad-error-note").value).then(function (ok) {
+        status.textContent = ok ? "وصل آخر خطأ " + entry.code + " ✓" : "ما وصل هسه، جرّب النسخ اليدوي.";
+      });
+    });
+    document.getElementById("raad-error-test").addEventListener("click", function () {
+      var status = document.getElementById("raad-error-status");
+      var entry = recordError("test", "خطأ تجريبي من raad لاختبار وصول البلاغ", window.location.pathname, 0, 0, "RaadTeacher manual test");
+      document.getElementById("raad-error-code").textContent = entry.code;
+      document.getElementById("raad-error-text").value = reportText(entry);
+      status.textContent = "انصنع خطأ تجريبي " + entry.code + " ودا يرسل...";
+      sendReport(entry, "تجربة يدوية من raad").then(function (ok) {
+        status.textContent = ok ? "وصل الخطأ التجريبي " + entry.code + " ✓" : "انصنع الخطأ بس ما وصل، جرّب افحص الآن.";
+      });
     });
     document.getElementById("raad-error-send").addEventListener("click", function () {
       var entry = readErrors()[0];
