@@ -238,8 +238,12 @@
     ].filter(Boolean).join("\n");
   }
 
+  var sentReports = {};
   function sendReport(entry, note) {
     if (!entry || !window.fetch) return Promise.resolve(false);
+    var sentKey = entry.code + "|" + entry.time;
+    if (sentReports[sentKey]) return Promise.resolve(true);
+    sentReports[sentKey] = true;
     var payload = Object.assign({}, entry, { note: cleanText(note || "", 500) });
     return fetch(REPORT_ENDPOINT, {
       method: "POST",
