@@ -67,7 +67,7 @@ def compute_build_id() -> str:
     h = hashlib.sha256()
     for name in PROGRAMS:
         h.update((RESOURCES / f"{name}.html.gz.b64").read_bytes())
-    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js"):
+    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js", "altstore-source.json"):
         h.update((WEB_DIR / fname).read_bytes())
     return h.hexdigest()[:10]
 
@@ -178,7 +178,7 @@ def main() -> None:
         injected = inject_web_shell(decoded[name], name, build_id)
         (out_dir / f"{name}.html").write_text(injected, encoding="utf-8")
 
-    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js"):
+    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js", "altstore-source.json"):
         content = (WEB_DIR / fname).read_text(encoding="utf-8")
         if fname in ("sw.js", "index.html"):
             content = content.replace("__BUILD_ID__", build_id)
