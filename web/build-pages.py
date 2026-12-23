@@ -88,9 +88,9 @@ def verify_programs(decoded: dict[str, str]) -> None:
     lp = decoded["lesson-plan"]
 
     check(
-        "sijilli 1.2.2, excel & 5MB guards",
-        "الإصدار 1.2.2" in sij
-        and 'content="1.2.2"' in sij
+        "sijilli 1.2.3, excel & 5MB guards",
+        "الإصدار 1.2.3" in sij
+        and 'content="1.2.3"' in sij
         and "btn-telegram-publish" in sij
         and "مشاركة (واتساب وغيره)" in sij
         and "remedial-alert" in sij
@@ -148,6 +148,33 @@ def inject_web_shell(html: str, program: str, build_id: str) -> str:
     return html[:head_idx] + snippet + html[head_idx:]
 
 
+def app_version() -> tuple[str, str]:
+    """Read the single source of truth for the shipped app version."""
+    text = (ROOT / "project.yml").read_text(encoding="utf-8")
+    version = re.search(r'MARKETING_VERSION:\s*"([^"]+)"', text)
+    build = re.search(r'CURRENT_PROJECT_VERSION:\s*"([^"]+)"', text)
+    if not version or not build:
+        raise SystemExit("project.yml is missing MARKETING_VERSION or CURRENT_PROJECT_VERSION")
+    return version.group(1), build.group(1)
+
+
+def sync_altstore_source(content: str, version: str, build: str) -> str:
+    """Keep the AltStore source on the same version as the app.
+
+    Only the version fields are rewritten here; the IPA size is written by
+    the build workflow once the archive exists.
+    """
+    data = json.loads(content)
+    entry = data["apps"][0]["versions"][0]
+    entry["version"] = version
+    entry["buildVersion"] = build
+    entry["downloadURL"] = (
+        "https://github.com/t1148365-creator/raad-teacher-app/releases/download/"
+        f"v{version}/RaadTeacher-{version}-unsigned.ipa"
+    )
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out_dir", nargs="?", default="_site", help="Output directory (default: _site)")
@@ -178,10 +205,18 @@ def main() -> None:
         injected = inject_web_shell(decoded[name], name, build_id)
         (out_dir / f"{name}.html").write_text(injected, encoding="utf-8")
 
+    version, build = app_version()
     for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js", "altstore-source.json"):
         content = (WEB_DIR / fname).read_text(encoding="utf-8")
-        if fname in ("sw.js", "index.html"):
+        if fname in ("sw.js", "index.html", "web-shell.js"):
             content = content.replace("__BUILD_ID__", build_id)
+        if fname in ("index.html", "web-shell.js"):
+            content = content.replace("__APP_VERSION__", version)
+        if fname == "altstore-source.json":
+            content = sync_altstore_source(content, version, build)
+        for placeholder in ("__BUILD_ID__", "__APP_VERSION__"):
+            if placeholder in content:
+                raise SystemExit(f"Unreplaced {placeholder} left in {fname}")
         (out_dir / fname).write_text(content, encoding="utf-8")
 
     for filename, size in (

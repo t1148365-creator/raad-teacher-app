@@ -1018,8 +1018,7 @@ enum BridgeScript {
               }
               return;
             }
-            var isDownload = anchor.hasAttribute("download") ||
-              href.indexOf("blob:") === 0 || href.indexOf("data:") === 0;
+            var isDownload = href.indexOf("blob:") === 0 || href.indexOf("data:") === 0;
             if (!isDownload) return;
             event.preventDefault();
             event.stopPropagation();
@@ -1027,11 +1026,7 @@ enum BridgeScript {
             fetch(href).then(function(response) { return response.blob(); })
               .then(function(blob) { return shareBlob(blob, filename); })
               .catch(function() {
-                if (href.indexOf("blob:") === 0 || href.indexOf("data:") === 0) {
-                  post({type: "share-error", reason: "failed"});
-                } else {
-                  post({type: "share-text", text: href, url: href});
-                }
+                post({type: "share-error", reason: "failed"});
               });
           }, true);
 
