@@ -1,0 +1,66 @@
+# RaadTeacher - unsigned IPA on Codemagic (macOS VM, no GitHub runner needed).
+#
+# Why this file exists: GitHub hosted macOS runners stopped being handed to this
+# repository (three runs, zero steps, both arm64 and x86_64 labels). This builds
+# the exact same unsigned IPA on a different provider so the release is not
+# blocked by GitHub capacity. Nothing here touches the GitHub workflow.
+#
+# Usage:
+#   1. codemagic.io -> Add application -> pick the repository (or upload a zip).
+#   2. Free plan includes a monthly bundle of macOS build minutes; check the
+#      current allowance and the machine type it allows before the first build.
+#      If mac_mini_m2 is not on your plan, use mac_mini_m1.
+#   3. Fill in publishing.email.recipients with your own address.
+#   4. Start the workflow manually. The IPA lands in dist/ and is attached to
+#      the build page as an artifact - download it and install through AltStore.
+#
+# The build itself is scripts/build-unsigned-ipa.sh: the same resource gates,
+# icon rule and version checks the GitHub workflow performs.
+
+workflows:
+  raadteacher-unsigned-ipa:
+    name: RaadTeacher unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+
+    environment:
+      xcode: latest
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+    # Manual only: no webhook builds, so a push never queues a macOS job.
+    triggering:
+      events: []
+
+    scripts:
+      - name: Toolchain
+        script: |
+          sw_vers
+          xcodebuild -version
+          xcode-select -p
+          df -h /
+
+      - name: Install XcodeGen
+        script: |
+          brew install xcodegen || brew upgrade xcodegen
+          xcodegen --version
+
+      - name: Build unsigned IPA
+        script: |
+          chmod +x scripts/build-unsigned-ipa.sh
+          bash scripts/build-unsigned-ipa.sh
+
+    artifacts:
+      - dist/*.ipa
+      - dist/ipa-report.txt
+      - dist/ipa-report.sha256
+      - build/local/build.log
+
+    publishing:
+      email:
+        recipients:
+          - t1148365@gmail.com
+        notify:
+          success: true
+          failure: true
