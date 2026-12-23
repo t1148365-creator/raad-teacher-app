@@ -187,7 +187,32 @@
       box-shadow: var(--shadow);
       color: inherit;
       text-decoration: none;
-      transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-user-select: none;
+      user-select: none;
+      transition: transform 0.1s ease, border-color 0.1s ease, box-shadow 0.1s ease, background-color 0.1s ease, opacity 0.1s ease;
+    }
+
+    .program-card:active,
+    .program-card.is-pressed {
+      transform: scale(0.985);
+      border-color: var(--brand);
+      background: var(--surface-alt);
+      box-shadow: 0 4px 14px rgba(13, 50, 44, 0.12);
+    }
+
+    .program-card.is-opening {
+      opacity: 0.72;
+      pointer-events: none;
+    }
+
+    .program-card.is-opening .chevron {
+      animation: card-opening-spin 0.7s linear infinite;
+    }
+
+    @keyframes card-opening-spin {
+      to { transform: rotate(360deg); }
     }
 
     .program-card:hover {
@@ -1031,8 +1056,42 @@
         if (f) handleImportFile(f);
       });
 
+      // Immediate touch feedback: the card reacts on pointerdown, before
+      // navigation commits, and shows an opening state on click.
+      document.querySelectorAll(".program-card").forEach(function (card) {
+        var prefetched = false;
+        function prefetch() {
+          if (prefetched) return;
+          prefetched = true;
+          var link = document.createElement("link");
+          link.rel = "prefetch";
+          link.href = card.href;
+          document.head.appendChild(link);
+        }
+        card.addEventListener("pointerdown", function () {
+          card.classList.add("is-pressed");
+          prefetch();
+        }, { passive: true });
+        ["pointerup", "pointercancel", "pointerleave"].forEach(function (name) {
+          card.addEventListener(name, function () {
+            card.classList.remove("is-pressed");
+          }, { passive: true });
+        });
+        card.addEventListener("click", function () {
+          card.classList.remove("is-pressed");
+          card.classList.add("is-opening");
+          card.setAttribute("aria-busy", "true");
+        });
+      });
+
       // Keep UI fresh when returning via browser back/forward cache.
-      window.addEventListener("pageshow", refreshUI);
+      window.addEventListener("pageshow", function () {
+        document.querySelectorAll(".program-card.is-opening").forEach(function (card) {
+          card.classList.remove("is-opening");
+          card.removeAttribute("aria-busy");
+        });
+        refreshUI();
+      });
       window.addEventListener("storage", refreshUI);
       refreshUI();
 
