@@ -307,13 +307,46 @@ jobs:
           check("sijilli ships empty", '"classes"' in sij and "removeItem(\"sijilli-portable-v1\")" not in sij)
 
           # App Store rejects an icon that carries an alpha channel (ITMS-90717).
+          # Xcode's asset compiler re-encodes the app icon, so the copy inside
+          # the bundle is not the repository file: a fully opaque icon gets
+          # flattened to greyscale (colour type 0) or truecolour (type 2), and
+          # neither of those carries an alpha channel. Judge the channel, not
+          # the colour type: types 4 and 6 have alpha by definition, and a
+          # palette image (type 3) has it only when a tRNS chunk is present.
+          def png_colour_type(data):
+              if len(data) < 26 or data[:8] != b"\x89PNG\r\n\x1a\n":
+                  return None
+              return struct.unpack(">IIBB", data[16:26])[3]
+
+          def icon_alpha_problem(data):
+              colour = png_colour_type(data)
+              if colour is None:
+                  return "not a PNG"
+              if colour in (4, 6):
+                  return "colourType=" + str(colour) + " has an alpha channel"
+              if colour == 3:
+                  pos = 8
+                  while pos + 8 <= len(data):
+                      length = struct.unpack(">I", data[pos:pos + 4])[0]
+                      kind = data[pos + 4:pos + 8]
+                      if kind == b"tRNS":
+                          return "colourType=3 has a tRNS transparency chunk"
+                      if kind in (b"IDAT", b"IEND"):
+                          break
+                      pos += 12 + length
+                  return ""
+              if colour in (0, 2):
+                  return ""
+              return "unknown colourType=" + str(colour)
+
           icons = [n for n in names if n.startswith(app + "AppIcon") and n.endswith(".png")]
           if not icons:
               lines.append("WARN no flattened AppIcon png inside the bundle (check Assets.car manually)")
           for icon in icons:
-              data = z.read(icon)
-              ctype = struct.unpack(">IIBB", data[16:26])[3] if data[:8] == b"\x89PNG\r\n\x1a\n" else None
-              check(f"{os.path.basename(icon)} has no alpha (ITMS-90717)", ctype == 2, str(ctype))
+              blob = z.read(icon)
+              problem = icon_alpha_problem(blob)
+              check(f"{os.path.basename(icon)} has no alpha (ITMS-90717)", not problem,
+                    problem or ("colourType=" + str(png_colour_type(blob))))
 
           lines.append(f"IPA entries: {len(names)}")
           with open("ipa-report.txt", "w") as handle:
