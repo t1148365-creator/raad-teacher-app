@@ -288,7 +288,7 @@
 
     var panel = document.createElement("div");
     panel.id = "raad-error-panel";
-    panel.innerHTML = '<div class="raad-error-card"><h2>بلاغ خطأ</h2><div>اعرض هذا الرمز على Muse أو انسخ البلاغ كاملًا وأرسله لهنا.</div><div class="raad-error-code" id="raad-error-code">لا يوجد خطأ</div><textarea id="raad-error-text" readonly></textarea><input id="raad-error-note" type="text" maxlength="500" placeholder="شنو كنت تسوي من صار الخطأ؟ (اختياري)" style="width:100%;box-sizing:border-box;margin-top:10px;border:1px solid #ccd8d4;border-radius:12px;padding:11px;font:14px Tahoma,sans-serif"><div id="raad-error-status" style="margin-top:8px;font-size:13px;color:#0d6e63"></div><div class="raad-error-actions"><button id="raad-error-check" type="button">افحص الآن وأرسل</button><button id="raad-error-test" type="button">سوِّ خطأ تجريبي</button><button id="raad-error-send" type="button">إرسال البلاغ لهنا</button><button id="raad-error-copy" type="button">نسخ البلاغ</button><button id="raad-error-share" type="button">مشاركة البلاغ</button><button class="secondary" id="raad-error-close" type="button">إغلاق</button></div></div>';
+    panel.innerHTML = '<div class="raad-error-card"><h2>بلاغ خطأ</h2><div>اعرض هذا الرمز على Muse أو انسخ البلاغ كاملًا وأرسله لهنا.</div><div class="raad-error-code" id="raad-error-code">لا يوجد خطأ</div><textarea id="raad-error-text" readonly></textarea><input id="raad-error-note" type="text" maxlength="500" placeholder="شنو كنت تسوي من صار الخطأ؟ (اختياري)" style="width:100%;box-sizing:border-box;margin-top:10px;border:1px solid #ccd8d4;border-radius:12px;padding:11px;font:14px Tahoma,sans-serif"><div id="raad-error-status" style="margin-top:8px;font-size:13px;color:#0d6e63"></div><div class="raad-error-actions"><button id="raad-error-check" type="button">افحص الآن وأرسل</button><button id="raad-error-test" type="button">سوِّ خطأ تجريبي</button><button id="raad-error-send" type="button">إرسال البلاغ لهنا</button><button id="raad-error-copy" type="button">نسخ البلاغ</button><button id="raad-error-share" type="button">مشاركة البلاغ</button><button class="secondary" id="raad-error-clear" type="button">تصفير البلاغات</button><button class="secondary" id="raad-error-close" type="button">إغلاق</button></div></div>';
 
     document.body.appendChild(button);
     document.body.appendChild(panel);
@@ -301,6 +301,14 @@
       panel.classList.add("is-open");
     }
     button.addEventListener("click", openPanel);
+    document.getElementById("raad-error-clear").addEventListener("click", function () {
+      try { window.localStorage.removeItem(ERROR_KEY); } catch (e) {}
+      document.getElementById("raad-error-code").textContent = "لا يوجد خطأ";
+      document.getElementById("raad-error-text").value = reportText(null);
+      document.getElementById("raad-error-note").value = "";
+      document.getElementById("raad-error-status").textContent = "انصفّرت بلاغات هذا الجهاز ✓";
+      updateErrorButton();
+    });
     document.getElementById("raad-error-close").addEventListener("click", function () {
       panel.classList.remove("is-open");
     });
