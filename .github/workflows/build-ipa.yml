@@ -21,6 +21,7 @@ on:
       - 'dist/**'
       - 'README.md'
       - '.gitignore'
+      - 'lesson-plan/**'
 
 permissions:
   contents: write
@@ -34,9 +35,28 @@ concurrency:
 jobs:
   build:
     runs-on: ${{ github.event.inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 45
     steps:
+      - name: Preflight (image, Xcode, disk)
+        run: |
+          sw_vers
+          xcodebuild -version
+          df -h /
+          echo "runner=${RUNNER_OS} image=${ImageOS:-unknown}"
+
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Read version from project.yml
+        run: |
+          VERSION=$(sed -n 's/.*MARKETING_VERSION: *"\([^"]*\)".*/\1/p' project.yml | head -1)
+          BUILD=$(sed -n 's/.*CURRENT_PROJECT_VERSION: *"\([^"]*\)".*/\1/p' project.yml | head -1)
+          test -n "$VERSION"
+          test -n "$BUILD"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          echo "IPA_NAME=RaadTeacher-$VERSION-unsigned.ipa" >> "$GITHUB_ENV"
+          echo "Building RaadTeacher $VERSION ($BUILD)"
 
       - name: Decode embedded programs
         run: |
@@ -46,73 +66,40 @@ jobs:
           gunzip -c /tmp/sijilli.html.gz > RaadTeacher/Resources/sijilli.html
           base64 -D -i RaadTeacher/Resources/lesson-plan.html.gz.b64 -o /tmp/lesson-plan.html.gz
           gunzip -c /tmp/lesson-plan.html.gz > RaadTeacher/Resources/lesson-plan.html
-          rm RaadTeacher/Resources/generator.html.gz.b64 RaadTeacher/Resources/sijilli.html.gz.b64 RaadTeacher/Resources/lesson-plan.html.gz.b64
           test -s RaadTeacher/Resources/generator.html
           test -s RaadTeacher/Resources/sijilli.html
           test -s RaadTeacher/Resources/lesson-plan.html
           grep -qi '</html>' RaadTeacher/Resources/generator.html
           grep -qi '</html>' RaadTeacher/Resources/sijilli.html
           grep -qi '</html>' RaadTeacher/Resources/lesson-plan.html
-          # 1.0.16 sync guards: Sijilli 1.2.2 with both publish
+          # Sync guards: Sijilli 1.2.2 with both publish
           # buttons, valid Excel XML, 5 MB import guard and synced meta;
           # generator 1.3.6 on native localStorage with all 44 drawings
           # and 4 export fonts inlined (zero ./assets/ refs, 5,933 q);
           # lesson-plan 1.8.4 standalone offline bundle (with annual PDF
           # backup and zero Hatch SDK references), and no credential
           # baked into any program.
-          grep -q 'الإصدار 1.2.2' RaadTeacher/Resources/sijilli.html
-          grep -q 'content="1.2.2"' RaadTeacher/Resources/sijilli.html
-          grep -q 'btn-telegram-publish' RaadTeacher/Resources/sijilli.html
-          grep -q 'مشاركة (واتساب وغيره)' RaadTeacher/Resources/sijilli.html
-          ! grep -q 'vertical="middle"' RaadTeacher/Resources/sijilli.html
-          grep -q 'excelSheetName' RaadTeacher/Resources/sijilli.html
-          grep -q 'MAX_IMPORT_BYTES' RaadTeacher/Resources/sijilli.html
-          grep -q '1.3.6' RaadTeacher/Resources/generator.html
-          ! grep -q './assets/' RaadTeacher/Resources/generator.html
-          grep -q 'localStorage.getItem' RaadTeacher/Resources/generator.html
-          ! grep -q '__raadStorage' RaadTeacher/Resources/generator.html
-          grep -q 'الخطة اليومية والسنوية' RaadTeacher/Resources/lesson-plan.html
-          grep -q 'annualFiles' RaadTeacher/Resources/lesson-plan.html
-          ! grep -q '@hatch/space-sdk' RaadTeacher/Resources/lesson-plan.html
+          grep -qF 'الإصدار 1.2.2' RaadTeacher/Resources/sijilli.html
+          grep -qF 'content="1.2.2"' RaadTeacher/Resources/sijilli.html
+          grep -qF 'btn-telegram-publish' RaadTeacher/Resources/sijilli.html
+          grep -qF 'مشاركة (واتساب وغيره)' RaadTeacher/Resources/sijilli.html
+          ! grep -qF 'vertical="middle"' RaadTeacher/Resources/sijilli.html
+          grep -qF 'excelSheetName' RaadTeacher/Resources/sijilli.html
+          grep -qF 'MAX_IMPORT_BYTES' RaadTeacher/Resources/sijilli.html
+          grep -qF '1.3.6' RaadTeacher/Resources/generator.html
+          ! grep -qF './assets/' RaadTeacher/Resources/generator.html
+          grep -qF 'localStorage.getItem' RaadTeacher/Resources/generator.html
+          ! grep -qF '__raadStorage' RaadTeacher/Resources/generator.html
+          grep -qF 'الخطة اليومية والسنوية' RaadTeacher/Resources/lesson-plan.html
+          grep -qF 'annualFiles' RaadTeacher/Resources/lesson-plan.html
+          ! grep -qF '@hatch/space-sdk' RaadTeacher/Resources/lesson-plan.html
           ! grep -qE '[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}' RaadTeacher/Resources/generator.html RaadTeacher/Resources/sijilli.html RaadTeacher/Resources/lesson-plan.html
           ls -lh RaadTeacher/Resources/
 
-      - name: Generate app icon
-        run: |
-          python3 - <<'PY'
-          import struct, zlib
-          w = h = 1024
-          rows = []
-          for y in range(h):
-              row = bytearray(b'\x00')
-              for x in range(w):
-                  # Deep teal background, cream open-book shape, gold spine.
-                  r, g, b = 13, 110, 99
-                  if 190 <= x <= 834 and 300 <= y <= 760:
-                      r, g, b = 250, 246, 231
-                  if 492 <= x <= 532 and 280 <= y <= 780:
-                      r, g, b = 201, 151, 43
-                  if 250 <= x <= 450 and y in range(400, 421):
-                      r, g, b = 13, 110, 99
-                  if 574 <= x <= 774 and y in range(400, 421):
-                      r, g, b = 13, 110, 99
-                  if 250 <= x <= 450 and y in range(500, 521):
-                      r, g, b = 13, 110, 99
-                  if 574 <= x <= 774 and y in range(500, 521):
-                      r, g, b = 13, 110, 99
-                  row += bytes([r, g, b, 255])
-              rows.append(bytes(row))
-          raw = b''.join(rows)
-          def chunk(t, d):
-              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
-          png = b'\x89PNG\r\n\x1a\n'
-          png += chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0))
-          png += chunk(b'IDAT', zlib.compress(raw))
-          png += chunk(b'IEND', b'')
-          open('RaadTeacher/Assets.xcassets/AppIcon.appiconset/icon-1024.png', 'wb').write(png)
-          PY
-
       - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install xcodegen
 
       - name: Generate Xcode project
@@ -138,21 +125,21 @@ jobs:
           test -f "$APP_PATH/generator.html"
           test -f "$APP_PATH/sijilli.html"
           test -f "$APP_PATH/lesson-plan.html"
-          test "$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")" = "1.0.16"
-          test "$(plutil -extract CFBundleVersion raw "$APP_PATH/Info.plist")" = "17"
+          test "$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")" = "$VERSION"
+          test "$(plutil -extract CFBundleVersion raw "$APP_PATH/Info.plist")" = "$BUILD"
           test "$(plutil -extract CFBundleIdentifier raw "$APP_PATH/Info.plist")" = "com.raad.teacher"
           plutil -extract NSCameraUsageDescription raw "$APP_PATH/Info.plist" >/dev/null
           plutil -extract NSPhotoLibraryUsageDescription raw "$APP_PATH/Info.plist" >/dev/null
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -r RaadTeacher-1.0.16-unsigned.ipa Payload
-          ls -lh RaadTeacher-1.0.16-unsigned.ipa
+          zip -r "$IPA_NAME" Payload
+          ls -lh "$IPA_NAME"
 
       - name: Verify IPA contents
         run: |
           python3 - <<'PY'
-          import hashlib, json, plistlib, re, zipfile
-          z = zipfile.ZipFile("RaadTeacher-1.0.16-unsigned.ipa")
+          import hashlib, json, os, plistlib, re, zipfile
+          z = zipfile.ZipFile(os.environ["IPA_NAME"])
           names = z.namelist()
           lines = []
           def check(label, ok, detail=""):
@@ -163,8 +150,8 @@ jobs:
               check(f"contains {name}", app + name in names)
           check("no base64 resources shipped", not any(n.endswith(".b64") for n in names))
           info = plistlib.loads(z.read(app + "Info.plist"))
-          check("version", info.get("CFBundleShortVersionString") == "1.0.16", info.get("CFBundleShortVersionString"))
-          check("build", info.get("CFBundleVersion") == "17", info.get("CFBundleVersion"))
+          check("version", info.get("CFBundleShortVersionString") == os.environ["VERSION"], info.get("CFBundleShortVersionString"))
+          check("build", info.get("CFBundleVersion") == os.environ["BUILD"], info.get("CFBundleVersion"))
           check("bundle id", info.get("CFBundleIdentifier") == "com.raad.teacher")
           for name in ["generator.html", "sijilli.html", "lesson-plan.html"]:
               inside = z.read(app + name)
@@ -191,23 +178,33 @@ jobs:
           open("ipa-report.txt", "w").write("\n".join(lines) + "\n")
           print("\n".join(lines))
           PY
-          shasum -a 256 RaadTeacher-1.0.16-unsigned.ipa >> ipa-report.txt
-          wc -c RaadTeacher-1.0.16-unsigned.ipa >> ipa-report.txt
+          shasum -a 256 "$IPA_NAME" >> ipa-report.txt
+          wc -c "$IPA_NAME" >> ipa-report.txt
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: RaadTeacher-ipa
-          path: RaadTeacher-1.0.16-unsigned.ipa
+          path: RaadTeacher-*-unsigned.ipa
           if-no-files-found: error
 
-      - name: Publish private release
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: |
+            build.log
+            ipa-report.txt
+          if-no-files-found: ignore
+
+      - name: Publish release
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0.16 >/dev/null 2>&1 || gh release create v1.0.16 --title "RaadTeacher 1.0.16" --notes "AltStore build for Raad: inlines all 44 drawing assets and fixes 4 offline export fonts in generator 1.3.6 (deduplicated bank: 5,933 questions, 0 unsolved), fixes Sijilli Excel .xlsx export & adds 5 MB import guard + app-version 1.2.2, and fixes silent annual PDF save failure in lesson-plan v1.8.4."
-          gh release upload v1.0.16 RaadTeacher-1.0.16-unsigned.ipa --clobber
+          gh release view "v$VERSION" >/dev/null 2>&1 || gh release create "v$VERSION" --title "RaadTeacher $VERSION" --notes "AltStore build for Raad: generator 1.3.6 (5,933 questions, 0 unsolved, 44 drawings), Sijilli 1.2.2, lesson-plan 1.8.4."
+          gh release upload "v$VERSION" "$IPA_NAME" --clobber
 
       - name: Record build status
         if: always()
@@ -231,16 +228,14 @@ jobs:
           } > BUILD_STATUS.md
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # The IPA also lands in dist/ so Muse can fetch the exact
-          # built file back through the repository and verify it
-          # locally; the release asset alone is not reachable from
-          # the connector. Private repository, same contents as the
-          # release.
-          if [ -f RaadTeacher-1.0.16-unsigned.ipa ]; then
-            mkdir -p dist
-            cp RaadTeacher-1.0.16-unsigned.ipa dist/
-            git add dist/RaadTeacher-1.0.16-unsigned.ipa
-          fi
           git add BUILD_STATUS.md
           git commit -m "[skip ci] Record build status" || exit 0
-          git pull --rebase origin main && git push || true
+          for attempt in 1 2 3; do
+            if git pull --rebase origin main && git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "status push attempt $attempt failed, retrying in 5s"
+            sleep 5
+          done
+          echo "::warning::BUILD_STATUS.md could not be pushed to main after 3 attempts"
+          exit 0
