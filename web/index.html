@@ -253,6 +253,16 @@
 
     .program-viewer-close:active { transform: scale(0.97); }
 
+    .program-viewer-nav { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+    .program-viewer-nav button {
+      border:1px solid rgba(255,255,255,.28); background:rgba(255,255,255,.14); color:#fff;
+      border-radius:999px; padding:7px 13px; font:inherit; font-weight:800; cursor:pointer;
+      touch-action:manipulation; -webkit-tap-highlight-color:transparent;
+    }
+    .program-viewer-nav button:hover { background:rgba(255,255,255,.24); }
+    .program-viewer-nav button.is-active { background:#c6e265; color:#0b3b39; border-color:#c6e265; }
+    @media (max-width:640px){ .program-viewer-title{display:none} .program-viewer-nav button{padding:6px 10px;font-size:13px} }
+
     .program-viewer-stage {
       position: relative;
       flex: 1;
@@ -645,6 +655,11 @@
     <div class="program-viewer" id="program-viewer" aria-hidden="true">
       <div class="program-viewer-bar">
         <div class="program-viewer-title" id="program-viewer-title">برامج الأستاذ raad</div>
+        <nav class="program-viewer-nav" aria-label="التبديل بين البرامج">
+          <button type="button" data-switch="sijilli">سجلّي</button>
+          <button type="button" data-switch="generator">مولّد الأسئلة</button>
+          <button type="button" data-switch="lesson-plan">الخطة اليومية</button>
+        </nav>
         <button class="program-viewer-close" id="program-viewer-close" type="button">الرئيسية</button>
       </div>
       <div class="program-viewer-stage" id="program-viewer-stage">
@@ -1151,6 +1166,9 @@
         if (!program) return;
         activeProgram = program;
         viewerTitle.textContent = title;
+        document.querySelectorAll("[data-switch]").forEach(function (btn) {
+          btn.classList.toggle("is-active", btn.getAttribute("data-switch") === program);
+        });
         viewer.classList.add("is-open");
         viewer.setAttribute("aria-hidden", "false");
         document.body.classList.add("program-open");
@@ -1188,6 +1206,15 @@
         document.body.classList.remove("program-open");
         viewerLoading.classList.remove("is-visible");
       }
+
+      document.querySelectorAll("[data-switch]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var program = btn.getAttribute("data-switch");
+          if (program === activeProgram) return;
+          var card = document.querySelector('.program-card[data-program="' + program + '"]');
+          if (card) openProgram(card, true);
+        });
+      });
 
       document.getElementById("program-viewer-close").addEventListener("click", function () {
         if (history.state && history.state.raadProgram) history.back();
