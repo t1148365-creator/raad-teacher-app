@@ -19,7 +19,7 @@ on:
       - '.github/workflows/deploy-pages.yml'
       - 'BUILD_STATUS.md'
       - 'dist/**'
-      - 'README.md'
+      - '**/*.md'
       - '.gitignore'
       - 'lesson-plan/**'
 
@@ -47,6 +47,99 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Version & icon preflight
+        run: |
+          python3 - <<'PY'
+          import json, os, re, struct, sys
+
+          problems = []
+
+          def read(path):
+              with open(path, encoding="utf-8") as handle:
+                  return handle.read()
+
+          project = read("project.yml")
+          match_version = re.search(r'MARKETING_VERSION:\s*"([^"]+)"', project)
+          match_build = re.search(r'CURRENT_PROJECT_VERSION:\s*"([^"]+)"', project)
+          version = build = ""
+          if not match_version or not match_build:
+              problems.append("project.yml: MARKETING_VERSION or CURRENT_PROJECT_VERSION is missing")
+          else:
+              version, build = match_version.group(1), match_build.group(1)
+
+          app_source = read("RaadTeacher/RaadTeacherApp.swift")
+          match_app = re.search(r'static let app = "([^"]+)"', app_source)
+          if not match_app:
+              problems.append("RaadTeacherApp.swift: AppVersion.app is not readable")
+          elif version and match_app.group(1) != version:
+              problems.append(
+                  "AppVersion.app is " + match_app.group(1) + " but project.yml is " + version
+              )
+
+          if version and ("الإصدار " + version + " · نسخة الويب") not in read("web/index.html"):
+              problems.append("web/index.html: the version pill does not show " + version)
+
+          shell = read("web/web-shell.js")
+          if "__APP_VERSION__" not in shell and version and ("التطبيق " + version) not in shell:
+              problems.append("web/web-shell.js: the app version label is stale")
+
+          if "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon" not in project:
+              problems.append("project.yml: ASSETCATALOG_COMPILER_APPICON_NAME is not AppIcon")
+
+          icon_dir = "RaadTeacher/Assets.xcassets/AppIcon.appiconset"
+          manifest = json.loads(read(os.path.join(icon_dir, "Contents.json")))
+          names = [entry.get("filename") for entry in manifest.get("images") or [] if entry.get("filename")]
+          if not names:
+              problems.append("AppIcon Contents.json: no icon filename is referenced")
+          else:
+              icon_path = os.path.join(icon_dir, names[0])
+              if not os.path.exists(icon_path):
+                  problems.append(icon_path + ": the referenced icon file is missing")
+              else:
+                  with open(icon_path, "rb") as handle:
+                      blob = handle.read()
+                  if blob[:8] != b"\x89PNG\r\n\x1a\n":
+                      problems.append(icon_path + ": not a PNG")
+                  else:
+                      width, height, depth, colour = struct.unpack(">IIBB", blob[16:26])
+                      if (width, height) != (1024, 1024) or depth != 8 or colour != 2:
+                          problems.append(
+                              icon_path + ": " + str(width) + "x" + str(height)
+                              + " depth=" + str(depth) + " colourType=" + str(colour)
+                              + "; the App Store needs a 1024x1024 8-bit RGB PNG with no alpha channel"
+                          )
+
+          source_path = "web/altstore-source.json"
+          if not os.path.exists(source_path):
+              problems.append(source_path + ": missing")
+          else:
+              source = json.loads(read(source_path))
+              apps = source.get("apps") or []
+              versions = (apps[0].get("versions") or []) if apps else []
+              if not versions:
+                  problems.append(source_path + ": the first app has no version entry")
+              else:
+                  entry = versions[0]
+                  if version and entry.get("version") != version:
+                      problems.append(
+                          source_path + " version is " + str(entry.get("version"))
+                          + " but project.yml is " + version
+                      )
+                  if build and entry.get("buildVersion") != build:
+                      problems.append(
+                          source_path + " buildVersion is " + str(entry.get("buildVersion"))
+                          + " but project.yml is " + build
+                      )
+                  if not isinstance(entry.get("size"), int) or entry.get("size") < 100000:
+                      problems.append(source_path + ": size is unset")
+
+          if problems:
+              for problem in problems:
+                  print("FAIL " + problem)
+              sys.exit(1)
+          print("PASS versions " + version + " (" + build + "), icon and AltStore source are consistent")
+          PY
+
       - name: Read version from project.yml
         run: |
           VERSION=$(sed -n 's/.*MARKETING_VERSION: *"\([^"]*\)".*/\1/p' project.yml | head -1)
@@ -72,20 +165,22 @@ jobs:
           grep -qi '</html>' RaadTeacher/Resources/generator.html
           grep -qi '</html>' RaadTeacher/Resources/sijilli.html
           grep -qi '</html>' RaadTeacher/Resources/lesson-plan.html
-          # Sync guards: Sijilli 1.2.2 with both publish
+          # Sync guards: Sijilli 1.2.3 with both publish
           # buttons, valid Excel XML, 5 MB import guard and synced meta;
           # generator 1.3.6 on native localStorage with all 44 drawings
           # and 4 export fonts inlined (zero ./assets/ refs, 5,933 q);
           # lesson-plan 1.8.4 standalone offline bundle (with annual PDF
           # backup and zero Hatch SDK references), and no credential
           # baked into any program.
-          grep -qF 'الإصدار 1.2.2' RaadTeacher/Resources/sijilli.html
-          grep -qF 'content="1.2.2"' RaadTeacher/Resources/sijilli.html
+          grep -qF 'الإصدار 1.2.3' RaadTeacher/Resources/sijilli.html
+          grep -qF 'content="1.2.3"' RaadTeacher/Resources/sijilli.html
           grep -qF 'btn-telegram-publish' RaadTeacher/Resources/sijilli.html
           grep -qF 'مشاركة (واتساب وغيره)' RaadTeacher/Resources/sijilli.html
           ! grep -qF 'vertical="middle"' RaadTeacher/Resources/sijilli.html
           grep -qF 'excelSheetName' RaadTeacher/Resources/sijilli.html
           grep -qF 'MAX_IMPORT_BYTES' RaadTeacher/Resources/sijilli.html
+          # 1.2.3-r3: the header import reads grades without shifting them
+          grep -qF 'function gradeCells' RaadTeacher/Resources/sijilli.html
           grep -qF '1.3.6' RaadTeacher/Resources/generator.html
           ! grep -qF './assets/' RaadTeacher/Resources/generator.html
           grep -qF 'localStorage.getItem' RaadTeacher/Resources/generator.html
@@ -138,26 +233,61 @@ jobs:
       - name: Verify IPA contents
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, plistlib, re, zipfile
+          import hashlib, json, os, plistlib, re, struct, zipfile
+
           z = zipfile.ZipFile(os.environ["IPA_NAME"])
           names = z.namelist()
+          version = os.environ["VERSION"]
+          build = os.environ["BUILD"]
+          app = "Payload/RaadTeacher.app/"
           lines = []
+
           def check(label, ok, detail=""):
               lines.append(f"{'PASS' if ok else 'FAIL'} {label} {detail}".strip())
+              # Written after every check, so a later failure cannot erase the
+              # evidence of what already passed.
+              with open("ipa-report.txt", "w") as handle:
+                  handle.write("\n".join(lines) + "\n")
               assert ok, label
-          app = "Payload/RaadTeacher.app/"
+
           for name in ["generator.html", "sijilli.html", "lesson-plan.html", "Info.plist", "RaadTeacher"]:
               check(f"contains {name}", app + name in names)
+          check("only Payload/RaadTeacher.app entries", all(n.startswith(app) or n == "Payload/" for n in names))
           check("no base64 resources shipped", not any(n.endswith(".b64") for n in names))
+          check("no build leftovers", not any(n.startswith("Payload/build/") or "/node_modules/" in n for n in names))
+
           info = plistlib.loads(z.read(app + "Info.plist"))
-          check("version", info.get("CFBundleShortVersionString") == os.environ["VERSION"], info.get("CFBundleShortVersionString"))
-          check("build", info.get("CFBundleVersion") == os.environ["BUILD"], info.get("CFBundleVersion"))
+          check("version", info.get("CFBundleShortVersionString") == version, info.get("CFBundleShortVersionString"))
+          check("build", info.get("CFBundleVersion") == build, info.get("CFBundleVersion"))
           check("bundle id", info.get("CFBundleIdentifier") == "com.raad.teacher")
+          check("MinimumOSVersion 17.0", str(info.get("MinimumOSVersion")) == "17.0", str(info.get("MinimumOSVersion")))
+
           for name in ["generator.html", "sijilli.html", "lesson-plan.html"]:
               inside = z.read(app + name)
               source = open(f"RaadTeacher/Resources/{name}", "rb").read()
               check(f"{name} matches synced source", inside == source,
                     f"{len(inside)} bytes md5={hashlib.md5(inside).hexdigest()}")
+
+          # An x86_64 slice would install on the simulator and nowhere else.
+          exe = z.read(app + "RaadTeacher")
+
+          def archs(blob):
+              if len(blob) < 8:
+                  return []
+              magic = struct.unpack("<I", blob[:4])[0]
+              if magic == 0xCAFEBABE:
+                  count = struct.unpack(">I", blob[4:8])[0]
+                  return [struct.unpack(">i", blob[8 + i * 20:12 + i * 20])[0] for i in range(count)]
+              if magic in (0xFEEDFACF, 0xFEEDFACE):
+                  return [struct.unpack("<i", blob[4:8])[0]]
+              magic = struct.unpack(">I", blob[:4])[0]
+              if magic in (0xFEEDFACF, 0xFEEDFACE):
+                  return [struct.unpack(">i", blob[4:8])[0]]
+              return []
+
+          found = archs(exe)
+          check("Mach-O arm64 executable", 0x0100000C in found, str(found))
+
           gen = z.read(app + "generator.html").decode("utf-8")
           sij = z.read(app + "sijilli.html").decode("utf-8")
           lp = z.read(app + "lesson-plan.html").decode("utf-8")
@@ -168,19 +298,28 @@ jobs:
           check("zero unsolved", sum(1 for x in q if x.get("needsAnswer")) == 0
                 and sum(1 for x in q if not str(x.get("a") or "").strip()) == 0)
           check("generator zero missing ./assets/", "./assets/" not in gen and gen.count("data:image/jpeg;base64,") >= 44)
-          check("sijilli 1.2.2 buttons", "btn-telegram-publish" in sij and "مشاركة (واتساب وغيره)" in sij)
-          check("sijilli excel & 5MB guards", 'vertical="middle"' not in sij and "excelSheetName" in sij and "MAX_IMPORT_BYTES" in sij and 'content="1.2.2"' in sij)
+          check("sijilli 1.2.3 buttons", "btn-telegram-publish" in sij and "مشاركة (واتساب وغيره)" in sij)
+          check("sijilli excel & 5MB guards", 'vertical="middle"' not in sij and "excelSheetName" in sij and "MAX_IMPORT_BYTES" in sij and 'content="1.2.3"' in sij)
+          check("sijilli import keeps empty cells", "gradeCells" in sij and "splitCells" in sij)
           check("lesson-plan marker", "الخطة اليومية والسنوية" in lp and "annualFiles" in lp and "@hatch/space-sdk" not in lp)
           check("cross-app bridge markers", "__raadReceiveIntent" in gen and "remedial-alert" in sij and "openExamScope" in lp)
           check("no bot token or gemini key", not re.search(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}", gen + sij + lp))
           check("sijilli ships empty", '"classes"' in sij and "removeItem(\"sijilli-portable-v1\")" not in sij)
+
+          # App Store rejects an icon that carries an alpha channel (ITMS-90717).
+          icons = [n for n in names if n.startswith(app + "AppIcon") and n.endswith(".png")]
+          if not icons:
+              lines.append("WARN no flattened AppIcon png inside the bundle (check Assets.car manually)")
+          for icon in icons:
+              data = z.read(icon)
+              ctype = struct.unpack(">IIBB", data[16:26])[3] if data[:8] == b"\x89PNG\r\n\x1a\n" else None
+              check(f"{os.path.basename(icon)} has no alpha (ITMS-90717)", ctype == 2, str(ctype))
+
           lines.append(f"IPA entries: {len(names)}")
-          open("ipa-report.txt", "w").write("\n".join(lines) + "\n")
+          with open("ipa-report.txt", "w") as handle:
+              handle.write("\n".join(lines) + "\n")
           print("\n".join(lines))
           PY
-          shasum -a 256 "$IPA_NAME" >> ipa-report.txt
-          wc -c "$IPA_NAME" >> ipa-report.txt
-
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
@@ -199,15 +338,49 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish release
+        id: publish
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "v$VERSION" >/dev/null 2>&1 || gh release create "v$VERSION" --title "RaadTeacher $VERSION" --notes "AltStore build for Raad: generator 1.3.6 (5,933 questions, 0 unsolved, 44 drawings), Sijilli 1.2.2, lesson-plan 1.8.4."
+          gh release view "v$VERSION" >/dev/null 2>&1 || gh release create "v$VERSION" --title "RaadTeacher $VERSION" --notes "AltStore build for Raad: generator 1.3.6 (5,933 questions, 0 unsolved, 44 drawings), Sijilli 1.2.3, lesson-plan 1.8.4."
           gh release upload "v$VERSION" "$IPA_NAME" --clobber
+
+      - name: Sync AltStore source size
+        id: altstore
+        if: success()
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          ipa = os.environ["IPA_NAME"]
+          version = os.environ["VERSION"]
+          build = os.environ["BUILD"]
+          size = os.path.getsize(ipa)
+          path = "web/altstore-source.json"
+          if not os.path.exists(path):
+              raise SystemExit(path + " is missing")
+          with open(path, encoding="utf-8") as handle:
+              source = json.load(handle)
+          entry = source["apps"][0]["versions"][0]
+          entry["size"] = size
+          entry["version"] = version
+          entry["buildVersion"] = build
+          entry["downloadURL"] = (
+              "https://github.com/t1148365-creator/raad-teacher-app/releases/download/"
+              "v" + version + "/RaadTeacher-" + version + "-unsigned.ipa"
+          )
+          with open(path, "w", encoding="utf-8") as handle:
+              json.dump(source, handle, ensure_ascii=False, indent=2)
+              handle.write("\n")
+          print("PASS altstore-source.json size=" + str(size) + " version=" + version + " build=" + build)
+          PY
 
       - name: Record build status
         if: always()
+        env:
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          ALTSTORE_OUTCOME: ${{ steps.altstore.outcome }}
         run: |
           {
             echo "# Build status"
@@ -215,6 +388,8 @@ jobs:
             echo "- Run: ${{ github.run_id }}"
             echo "- Commit: ${{ github.sha }}"
             echo "- Job status: ${{ job.status }}"
+            echo "- Release published: ${PUBLISH_OUTCOME}"
+            echo "- AltStore size synced: ${ALTSTORE_OUTCOME}"
             echo
             echo "## IPA verification"
             echo
@@ -228,14 +403,45 @@ jobs:
           } > BUILD_STATUS.md
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add BUILD_STATUS.md
-          git commit -m "[skip ci] Record build status" || exit 0
+
+          # Keep the generated files outside the tree: every attempt resets the
+          # tree to the current main and re-applies them, so a generated file
+          # can never end up in a rebase conflict.
+          cp BUILD_STATUS.md "$RUNNER_TEMP/BUILD_STATUS.md"
+          STAGE_ALTSTORE=0
+          if [ "$PUBLISH_OUTCOME" = "success" ] && [ "$ALTSTORE_OUTCOME" = "success" ] \
+            && [ -f web/altstore-source.json ]; then
+            cp web/altstore-source.json "$RUNNER_TEMP/altstore-source.json"
+            STAGE_ALTSTORE=1
+          fi
+
           for attempt in 1 2 3; do
-            if git pull --rebase origin main && git push origin HEAD:main; then
+            if ! git fetch -q origin main; then
+              echo "status push: fetch failed (attempt $attempt), retrying in 5s"
+              sleep 5
+              continue
+            fi
+            git reset -q --hard FETCH_HEAD
+            cp "$RUNNER_TEMP/BUILD_STATUS.md" BUILD_STATUS.md
+            git add BUILD_STATUS.md
+            if [ "$STAGE_ALTSTORE" = "1" ]; then
+              cp "$RUNNER_TEMP/altstore-source.json" web/altstore-source.json
+              git add web/altstore-source.json
+            fi
+            if git diff --cached --quiet; then
+              echo "status push: nothing to commit"
               exit 0
             fi
-            echo "status push attempt $attempt failed, retrying in 5s"
+            if ! git commit -q -m "[skip ci] Record build status"; then
+              echo "::error::Could not commit BUILD_STATUS.md"
+              exit 1
+            fi
+            if git push -q origin HEAD:main; then
+              echo "status push: done (attempt $attempt)"
+              exit 0
+            fi
+            echo "status push: rejected (attempt $attempt), retrying in 5s"
             sleep 5
           done
-          echo "::warning::BUILD_STATUS.md could not be pushed to main after 3 attempts"
-          exit 0
+          echo "::error::BUILD_STATUS.md could not be pushed to main after 3 attempts"
+          exit 1
