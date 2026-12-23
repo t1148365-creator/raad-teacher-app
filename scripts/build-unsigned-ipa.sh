@@ -194,6 +194,7 @@ sw_vers
 xcodegen generate
 
 rm -rf "$WORK"
+mkdir -p "$WORK"
 set -o pipefail
 xcodebuild \
   -project RaadTeacher.xcodeproj \
