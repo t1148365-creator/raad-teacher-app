@@ -4,14 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'macOS runner label'
+        description: 'macOS runner label - x86_64 (intel) only. macos-26 / macos-15 are arm64 and queue on capacity constraints.'
         type: choice
         default: macos-26-intel
         options:
-          - macos-15
-          - macos-26
-          - macos-15-intel
           - macos-26-intel
+          - macos-15-intel
   push:
     branches: [main]
     paths-ignore:
@@ -27,10 +25,11 @@ permissions:
   contents: write
 
 # One build at a time: overlapping runs would race the release
-# upload and the BUILD_STATUS push.
+# upload and the BUILD_STATUS push. A manual dispatch may cancel a
+# stuck run in the same group so a queued manual run can start.
 concurrency:
   group: build-ipa
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 jobs:
   build:
