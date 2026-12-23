@@ -736,21 +736,89 @@ enum BridgeScript {
     })();
     """
 
-    static func make(program: String, snapshotBase64: String) -> String {
+    /// The snapshot as a JS expression that yields the same JSON text.
+    /// JSON string escaping is a subset of JavaScript's, so a
+    /// JSON-encoded copy of the text is a safe string literal; the
+    /// output is checked (see escapedStringLiteral) and anything that
+    /// does not look like a plain JSON string token falls back to the
+    /// base64 the bridge decodes itself, so a broken literal can never
+    /// reach the page.
+    static func snapshotLiteral(_ json: String) -> String {
+        guard let literal = escapedStringLiteral(json) else {
+            let encoded = Data(json.utf8).base64EncodedString()
+            return "JSON.parse((function(){var raw=atob(\"\(encoded)\");"
+                + "var bytes=new Uint8Array(raw.length);"
+                + "for(var i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);"
+                + "return new TextDecoder(\"utf-8\").decode(bytes);})())"
+        }
+        return "JSON.parse(\(literal))"
+    }
+
+    /// A JS string literal holding exactly `text`, or nil when the
+    /// encoder output is not a plain JSON string token.
+    ///
+    /// JSON string escaping is a subset of JavaScript string escaping
+    /// (`\\`, `\"`, `\n`, `\uXXXX` mean the same thing in both), so a
+    /// JSON-encoded copy of the text needs no rewriting to be a safe
+    /// literal. Three things are checked rather than assumed:
+    ///  - the text must survive UTF-8 (otherwise base64 is used);
+    ///  - no raw control byte may appear inside the token, which is
+    ///    what a JSON encoder escapes and a JS literal must not carry;
+    ///  - U+2028/U+2029 are escaped here: legal raw inside JSON, but
+    ///    line terminators for older JS engines.
+    /// Anything unexpected returns nil and the caller falls back to the
+    /// base64 the bridge decodes itself, so a bad literal can never
+    /// reach the page.
+    static func escapedStringLiteral(_ text: String) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: [text]),
+              let arrayText = String(data: data, encoding: .utf8),
+              arrayText.hasPrefix("["), arrayText.hasSuffix("]") else {
+            return nil
+        }
+        // Drop the enclosing brackets, leaving the quoted, escaped string.
+        var literal = String(arrayText.dropFirst().dropLast())
+        // Only these two characters need rewriting, and a real snapshot
+        // rarely contains either: a no-op `replacingOccurrences` still
+        // scans and copies the whole text, so check once first. When
+        // neither is present the rewrite could only return the same
+        // bytes, so skipping it cannot change the literal.
+        if literal.unicodeScalars.contains(where: { $0.value == 0x2028 || $0.value == 0x2029 }) {
+            literal = literal
+                .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+                .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        }
+        guard literal.hasPrefix("\""), literal.hasSuffix("\"") else { return nil }
+        // A JSON string token carries no raw byte below 0x20: every
+        // control character in it was escaped by the encoder above.
+        guard literal.utf8.allSatisfy({ $0 >= 0x20 }) else { return nil }
+        return literal
+    }
+
+    /// Bridge source built straight from the snapshot JSON, for callers
+    /// (and tests) that hold the text rather than a cached expression.
+    static func make(program: String, snapshotJSON: String) -> String {
+        make(program: program, snapshotExpression: snapshotLiteral(snapshotJSON))
+    }
+
+    /// Bridge source with the snapshot expression supplied by the
+    /// caller (the app caches it per version of the data, so a rebuild
+    /// does not re-escape the snapshot on the main thread).
+    static func make(program: String, snapshotExpression: String) -> String {
         return """
         (function() {
           if (window.__raadTeacherBridgeInstalled) return;
           window.__raadTeacherBridgeInstalled = true;
           var program = "\(program)";
-          // Base64 + JSON.parse, never an object literal: a stored
-          // key like "__proto__" must survive as data, and snapshot
-          // text can never break out into script.
+          // JSON.parse of a string literal, never an object literal: a
+          // stored key like "__proto__" must survive as data, and the
+          // snapshot text can never break out into script (the literal
+          // is a JSON-encoded copy of the text, decoded back through
+          // the JSON parser before use). 1.0.18: this replaced the
+          // atob + per-byte loop + TextDecoder pass, which ran before
+          // the page's own scripts on every open.
           var snapshot = {};
           try {
-            var raw = atob("\(snapshotBase64)");
-            var bytes = new Uint8Array(raw.length);
-            for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-            snapshot = JSON.parse(new TextDecoder("utf-8").decode(bytes));
+            snapshot = \(snapshotExpression);
           } catch (e) { snapshot = {}; }
           // Null-prototype store so "__proto__" and friends are
           // ordinary keys, exactly as in real localStorage.

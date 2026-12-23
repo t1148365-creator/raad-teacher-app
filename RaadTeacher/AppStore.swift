@@ -116,8 +116,29 @@ final class AppStore: ObservableObject {
         // program before this lands falls back to computing once.
         let loaded = snapshots
         let cache = snapshotCache
-        persistQueue.async {
+        let persist = persistQueue
+        persist.async {
             cache.update(from: loaded)
+        }
+        // The three program pages (~11.7 MB of HTML) are read once, in
+        // the background and only after the first frame, so opening a
+        // program does not begin with an 11 MB read on the main thread.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            ProgramResourceCache.shared.prewarm(
+                ProgramKind.allCases.map(\.resourceName)
+            )
+        }
+        // 1.0.18-r1: the bridge expression for each program is escaped
+        // here, once, after the first frame, on a background queue.
+        // The generator snapshot is the whole bank (~6 MB of JSON), so
+        // escaping it on the main thread at open time would freeze the
+        // push animation; warmed ahead of time, the first open only
+        // pays the string copy into the user script. Nothing is stored
+        // if the data changed while this ran.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            persist.async {
+                cache.warmLiterals { BridgeScript.snapshotLiteral($0) }
+            }
         }
         // Share/download copies (which can contain grades) must not
         // linger in tmp across sessions; iOS only purges them lazily.
@@ -229,7 +250,7 @@ final class AppStore: ObservableObject {
             WKUserScript(
                 source: BridgeScript.make(
                     program: kind.rawValue,
-                    snapshotBase64: snapshotBase64(for: kind)
+                    snapshotExpression: snapshotExpression(for: kind)
                 ),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true
@@ -261,20 +282,42 @@ final class AppStore: ObservableObject {
         return webView
     }
 
-    /// Cached base64 snapshot for the bridge script. Every path
+    /// Cached snapshot JSON for the bridge script. Every path
     /// that tears a web view down (recovery, memory release,
     /// import) flushes first, and flushing refreshes this cache,
     /// so a rebuilt program never rolls back to older data. The
     /// synchronous fallback only runs before the first persist.
-    private func snapshotBase64(for kind: ProgramKind) -> String {
+    ///
+    /// 1.0.18: the cache holds the JSON text itself, not its base64.
+    /// The bridge used to run atob + a per-byte loop + TextDecoder
+    /// before the page's own scripts ran; the same text now reaches it
+    /// as a verified string literal (see BridgeScript.snapshotLiteral),
+    /// 25% smaller and parsed in one step.
+    private func snapshotJSON(for kind: ProgramKind) -> String {
         if let cached = snapshotCache.value(for: kind.rawValue) {
             return cached
         }
         let object = snapshots[kind.rawValue] ?? [:]
         let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
-        let encoded = data.base64EncodedString()
-        snapshotCache.set(encoded, for: kind.rawValue)
-        return encoded
+        let json = String(data: data, encoding: .utf8) ?? "{}"
+        snapshotCache.set(json, for: kind.rawValue)
+        return json
+    }
+
+    /// The bridge expression for this program's snapshot, memoized per
+    /// version of the data.
+    ///
+    /// 1.0.18-r1: `BridgeScript.make` used to escape the snapshot into
+    /// a string literal on every call, i.e. on the main thread each
+    /// time a web view is (re)created — after a memory warning or a
+    /// teardown, even when the data had not changed. Now the escaping
+    /// is kept with the cached JSON and reused until the data changes;
+    /// the first build after a change still pays it exactly as before.
+    private func snapshotExpression(for kind: ProgramKind) -> String {
+        let json = snapshotJSON(for: kind)
+        return snapshotCache.literal(for: kind.rawValue, json: json) {
+            BridgeScript.snapshotLiteral($0)
+        }
     }
 
     func storageSet(program: String, key: String, value: String) {
@@ -1583,35 +1626,95 @@ final class AppStore: ObservableObject {
     }
 }
 
-/// Thread-safe base64 snapshot cache: written on the persist
+/// Thread-safe snapshot cache (JSON text): written on the persist
 /// queue, read on the main thread when a program opens.
+///
+/// 1.0.18-r1: each entry also keeps the bridge expression built from
+/// that JSON (`literal(for:json:build:)`). Rebuilding a web view after
+/// a memory warning used to re-escape the whole snapshot on the main
+/// thread even though the bytes had not changed since the last build;
+/// now the expression is built once per version of the data.
 final class SnapshotCache {
+    private struct Entry {
+        let json: String
+        var literal: String?
+    }
+
     private let lock = NSLock()
-    private var values: [String: String] = [:]
+    private var entries: [String: Entry] = [:]
 
     func value(for key: String) -> String? {
         lock.lock()
         defer { lock.unlock() }
-        return values[key]
+        return entries[key]?.json
     }
 
     func set(_ value: String, for key: String) {
         lock.lock()
-        values[key] = value
+        entries[key] = Entry(json: value, literal: nil)
         lock.unlock()
+    }
+
+    /// The bridge expression for `json`, built once per version of the
+    /// data and reused by every later rebuild of that web view.
+    ///
+    /// Deliberately built here, on first use, and not inside
+    /// `update(from:)`: update runs on every debounced persist (every
+    /// 0.4 s while grades are typed), so escaping the snapshot there
+    /// would repeat multi-megabyte work dozens of times a minute for a
+    /// value that is only read when a web view is created. The build
+    /// runs outside the lock; the result is stored only if the cached
+    /// JSON is still the one it was built from, so a concurrent
+    /// persist can never pin an expression to newer data.
+    func literal(for key: String, json: String, build: (String) -> String) -> String {
+        lock.lock()
+        if let entry = entries[key], entry.json == json, let literal = entry.literal {
+            lock.unlock()
+            return literal
+        }
+        lock.unlock()
+        let literal = build(json)
+        lock.lock()
+        if let entry = entries[key], entry.json == json {
+            entries[key] = Entry(json: json, literal: literal)
+        } else if entries[key] == nil {
+            entries[key] = Entry(json: json, literal: literal)
+        }
+        lock.unlock()
+        return literal
+    }
+
+    /// Builds the bridge expression for every cached program, so the
+    /// first open of a program does not pay the escaping on the main
+    /// thread either. Runs on a background queue once after launch.
+    /// Safe at any time: each entry is stored only if its JSON is
+    /// still the one the expression was built from.
+    func warmLiterals(build: (String) -> String) {
+        lock.lock()
+        let pending = entries.map { ($0.key, $0.value.json) }
+        lock.unlock()
+        for (key, json) in pending {
+            _ = literal(for: key, json: json, build: build)
+        }
     }
 
     func update(from snapshots: [String: [String: String]]) {
         var encoded: [String: String] = [:]
         for kind in ProgramKind.allCases {
             let object = snapshots[kind.rawValue] ?? [:]
-            if let data = try? JSONSerialization.data(withJSONObject: object) {
-                encoded[kind.rawValue] = data.base64EncodedString()
+            if let data = try? JSONSerialization.data(withJSONObject: object),
+               let json = String(data: data, encoding: .utf8) {
+                encoded[kind.rawValue] = json
             }
         }
         guard !encoded.isEmpty else { return }
         lock.lock()
-        for (key, value) in encoded { values[key] = value }
+        for (key, value) in encoded {
+            // Same text as before: the cached bridge expression still
+            // matches the data, so keep it.
+            if let entry = entries[key], entry.json == value { continue }
+            entries[key] = Entry(json: value, literal: nil)
+        }
         lock.unlock()
     }
 }
@@ -1627,38 +1730,186 @@ struct ProgramWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
+/// Cache of the three program pages (1.0.18 performance round).
+///
+/// `generator.html` is ~11 MB and the other two add ~0.9 MB, but the
+/// bytes never change inside a build. Until now every creation of a
+/// program web view read them again — synchronously, inside
+/// `WKURLSchemeHandler.start`, i.e. on the main thread and in the
+/// middle of the push animation into the program. One background read
+/// per launch is enough; every later open (and every rebuild after a
+/// memory warning) is served from here.
+///
+/// The bytes served are exactly the bundle bytes: same name check,
+/// same 404 for anything else, same MIME type, same 200 flow.
+final class ProgramResourceCache {
+    static let shared = ProgramResourceCache()
+
+    private let cache = NSCache<NSString, NSData>()
+    private let queue = DispatchQueue(
+        label: "raadteacher.program-resources",
+        qos: .userInitiated
+    )
+    private let lock = NSLock()
+    /// Callbacks waiting on a read that is already running, so two
+    /// requests for the same page never read the file twice.
+    private var waiters: [String: [(Data?) -> Void]] = [:]
+    private var loading: Set<String> = []
+
+    private init() {
+        // ~11.7 MB of pages today; the limit leaves room for a rebuild
+        // and still lets the system drop the cache under pressure.
+        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.countLimit = 4
+    }
+
+    static let allowedNames: Set<String> = Set(ProgramKind.allCases.map(\.resourceName))
+
+    /// Resident bytes only: no disk access, safe to call on main.
+    func cachedData(for name: String) -> Data? {
+        guard let object = cache.object(forKey: name as NSString) else { return nil }
+        return object as Data
+    }
+
+    /// Calls back on the main queue with the same bytes the bundle
+    /// holds, reading them off the main thread on the first request.
+    func data(for name: String, completion: @escaping (Data?) -> Void) {
+        if let cached = cachedData(for: name) {
+            completion(cached)
+            return
+        }
+        lock.lock()
+        waiters[name, default: []].append(completion)
+        lock.unlock()
+        startRead(name)
+    }
+
+    /// Reads the pages before the first tap, so opening a program does
+    /// not begin with a disk read. Called once at launch.
+    func prewarm(_ names: [String]) {
+        for name in names where cachedData(for: name) == nil {
+            startRead(name)
+        }
+    }
+
+    private func startRead(_ name: String) {
+        lock.lock()
+        let alreadyReading = loading.contains(name)
+        if !alreadyReading { loading.insert(name) }
+        lock.unlock()
+        guard !alreadyReading else { return }
+
+        queue.async { [weak self] in
+            guard let self else { return }
+            let data = ProgramResourceCache.readFromBundle(name)
+            if let data {
+                self.cache.setObject(
+                    data as NSData,
+                    forKey: name as NSString,
+                    cost: data.count
+                )
+            }
+            self.lock.lock()
+            self.loading.remove(name)
+            let pending = self.waiters.removeValue(forKey: name) ?? []
+            self.lock.unlock()
+            guard !pending.isEmpty else { return }
+            DispatchQueue.main.async {
+                for callback in pending { callback(data) }
+            }
+        }
+    }
+
+    private static func readFromBundle(_ name: String) -> Data? {
+        guard allowedNames.contains(name),
+              let fileURL = Bundle.main.url(forResource: name, withExtension: "html") else {
+            return nil
+        }
+        return try? Data(contentsOf: fileURL)
+    }
+}
+
 final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
+    /// WebKit can cancel a load while its bytes are still being read.
+    /// Sending didReceive/didFinish to a cancelled task raises, so the
+    /// in-flight task is tracked and skipped once it is stopped. Both
+    /// sets are only touched on the main thread.
+    private var inFlight = Set<ObjectIdentifier>()
+    private var stopped = Set<ObjectIdentifier>()
+
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         guard let url = urlSchemeTask.request.url else {
             urlSchemeTask.didFailWithError(URLError(.badURL))
             return
         }
         let name = url.deletingPathExtension().lastPathComponent
-        let allowedResources = Set(ProgramKind.allCases.map(\.resourceName))
-        guard allowedResources.contains(name),
-              let fileURL = Bundle.main.url(forResource: name, withExtension: "html"),
-              let data = try? Data(contentsOf: fileURL) else {
-            let response = HTTPURLResponse(
-                url: url,
-                statusCode: 404,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "text/plain; charset=utf-8"]
-            )!
-            urlSchemeTask.didReceive(response)
-            urlSchemeTask.didReceive(Data("Not found".utf8))
-            urlSchemeTask.didFinish()
+        guard ProgramResourceCache.allowedNames.contains(name) else {
+            respondNotFound(url: url, to: urlSchemeTask)
             return
         }
+        // Already resident (prewarmed, or opened once in this process):
+        // answer immediately, no disk hop and no main-thread read.
+        if let cached = ProgramResourceCache.shared.cachedData(for: name) {
+            deliver(cached, url: url, to: urlSchemeTask)
+            return
+        }
+        let task = urlSchemeTask
+        let id = ObjectIdentifier(task)
+        inFlight.insert(id)
+        ProgramResourceCache.shared.data(for: name) { [weak self] data in
+            guard let self else { return }
+            if self.stopped.remove(id) != nil {
+                self.inFlight.remove(id)
+                return
+            }
+            self.inFlight.remove(id)
+            guard let data else {
+                self.respondNotFound(url: url, to: task)
+                return
+            }
+            self.deliver(data, url: url, to: task)
+        }
+    }
+
+    private func deliver(_ data: Data, url: URL, to task: WKURLSchemeTask) {
         let response = URLResponse(
             url: url,
             mimeType: "text/html",
             expectedContentLength: data.count,
             textEncodingName: "utf-8"
         )
-        urlSchemeTask.didReceive(response)
-        urlSchemeTask.didReceive(data)
-        urlSchemeTask.didFinish()
+        task.didReceive(response)
+        task.didReceive(data)
+        task.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+    private func respondNotFound(url: URL, to task: WKURLSchemeTask) {
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 404,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "text/plain; charset=utf-8"]
+        )!
+        task.didReceive(response)
+        task.didReceive(Data("Not found".utf8))
+        task.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        let id = ObjectIdentifier(urlSchemeTask)
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.markStopped(id)
+            }
+            return
+        }
+        markStopped(id)
+    }
+
+    private func markStopped(_ id: ObjectIdentifier) {
+        // Only an unresolved load needs the flag; a task that already
+        // finished is simply forgotten, so nothing accumulates.
+        guard inFlight.remove(id) != nil else { return }
+        stopped.insert(id)
+    }
 }

@@ -1,10 +1,13 @@
 # RaadTeacher
 
-Private iOS wrapper merging Raad's biology exam generator and grade register without changing either program.
+Private iOS app merging Raad's three teaching programs without changing their data or tools.
 
-- Home screen lets Raad choose Sijilli or the exam generator.
-- Both programs are embedded for offline use.
+- Biology exam generator 1.3.6 with 5,933 solved questions and 44 embedded drawings.
+- Sijilli 1.2.3 grade register for six classes.
+- Daily and annual lesson plan 1.8.4.
+- All three programs are embedded for offline use.
 - Web storage is persisted natively inside the app.
 - Downloads and shares use the iOS share sheet.
 - A combined backup can be exported and imported from the home screen.
-- Built unsigned with GitHub Actions for AltStore installation.
+- Current candidate: RaadTeacher 1.0.18 build 19, focused on speed, lightness and smoothness.
+- Built unsigned with Codemagic or GitHub Actions for AltStore installation. A branch build is verification only and must not publish a release or update AltStore.
