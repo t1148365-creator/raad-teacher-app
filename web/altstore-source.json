@@ -16,7 +16,7 @@
           "downloadURL": "https://github.com/t1148365-creator/raad-teacher-app/releases/download/v1.0.17/RaadTeacher-1.0.17-unsigned.ipa",
           "localizedDescription": "إصلاحات تدقيق 1.0.17: حماية بيانات سجلّي 1.2.3 من فقدان الاستيراد وانزياح الأعمدة، مولّد 1.3.6 ببنك 5933 سؤالًا صفر بلا حل و44 رسمًا، وخطة 1.8.4.",
           "minOSVersion": "17.0",
-          "size": 4163995,
+          "size": 4163780,
           "version": "1.0.17"
         }
       ]
