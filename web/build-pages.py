@@ -88,9 +88,9 @@ def verify_programs(decoded: dict[str, str]) -> None:
     lp = decoded["lesson-plan"]
 
     check(
-        "sijilli 1.2.2, excel & 5MB guards",
-        "الإصدار 1.2.2" in sij
-        and 'content="1.2.2"' in sij
+        "sijilli 1.2.3, excel & 5MB guards",
+        "الإصدار 1.2.3" in sij
+        and 'content="1.2.3"' in sij
         and "btn-telegram-publish" in sij
         and "مشاركة (واتساب وغيره)" in sij
         and "remedial-alert" in sij
@@ -180,7 +180,7 @@ def main() -> None:
 
     for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js", "altstore-source.json"):
         content = (WEB_DIR / fname).read_text(encoding="utf-8")
-        if fname in ("sw.js", "index.html"):
+        if fname in ("sw.js", "index.html", "web-shell.js"):
             content = content.replace("__BUILD_ID__", build_id)
         (out_dir / fname).write_text(content, encoding="utf-8")
 

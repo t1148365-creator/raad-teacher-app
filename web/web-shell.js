@@ -173,7 +173,7 @@
         window.location.hostname === "127.0.0.1")
     ) {
       window.addEventListener("load", function () {
-        navigator.serviceWorker.register("./sw.js").catch(function () {});
+        navigator.serviceWorker.register("./sw.js?v=__BUILD_ID__").catch(function () {});
       });
     }
   }

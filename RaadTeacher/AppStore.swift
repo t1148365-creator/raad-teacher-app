@@ -285,7 +285,7 @@ final class AppStore: ObservableObject {
             mirrorPublishKey(value, from: program)
         }
         refreshPublishKeySaved()
-        persistSnapshots()
+        persistSnapshots(delay: ["lkht-session-v1", "lkht-scroll-v1"].contains(key) ? 2.0 : 0.4)
         scheduleDocumentsBackup()
     }
 
@@ -1037,7 +1037,7 @@ final class AppStore: ObservableObject {
     ) -> Bool {
         for (_, values) in snapshots {
             for (key, value) in values {
-                if secretStorageKeys.contains(key) {
+                if secretStorageKeys.contains(key) || transientStorageKeys.contains(key) {
                     continue
                 }
                 if !isSemanticallyEmptyValue(value) { return false }
@@ -1106,7 +1106,7 @@ final class AppStore: ObservableObject {
         return controller
     }
 
-    static func safeFilename(_ name: String) -> String {
+    nonisolated static func safeFilename(_ name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         var invalid = CharacterSet(charactersIn: "/\\?%*|\"<>:")
         invalid.formUnion(.controlCharacters)
@@ -1298,7 +1298,7 @@ final class AppStore: ObservableObject {
     /// Debounced write on a background queue: typing grades no longer
     /// rewrites the whole file on the main thread with every keystroke.
     /// Failures are surfaced (once per episode), never swallowed.
-    private func persistSnapshots() {
+    private func persistSnapshots(delay: TimeInterval = 0.4) {
         // Capture the value (copy-on-write) and serialize on the
         // background queue: serializing the whole snapshot,
         // generator uploads included, on the main thread with every
@@ -1334,7 +1334,7 @@ final class AppStore: ObservableObject {
             }
         }
         persistWorkItem = work
-        persistQueue.asyncAfter(deadline: .now() + 0.4, execute: work)
+        persistQueue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// Synchronous write of the latest state; called when the app leaves

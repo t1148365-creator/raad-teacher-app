@@ -467,7 +467,7 @@
       <h1>برامج الأستاذ raad</h1>
       <p class="subtitle">اختر البرنامج الذي تريد الدخول إليه</p>
       <div class="badges">
-        <span class="pill">الإصدار 1.0.16 · نسخة الويب</span>
+        <span class="pill">الإصدار 1.0.17 · نسخة الويب</span>
         <span class="pill" id="sw-status">جاهز للتصفح</span>
       </div>
       <details class="install-tip">
@@ -491,7 +491,7 @@
         <div class="card-body">
           <div class="card-title-row">
             <span class="card-title">سجلّي</span>
-            <span class="card-version">1.2.2</span>
+            <span class="card-version">1.2.3</span>
           </div>
           <div class="card-desc">درجات الطلاب للصفوف الستة</div>
           <div class="card-meta">
@@ -569,7 +569,7 @@
 
     <section class="panel" aria-label="النسخة الاحتياطية الموحدة">
       <h2>النسخة الاحتياطية الموحّدة</h2>
-      <p class="note">النسخة الموحّدة متوافقة بالكامل مع تطبيق الآيفون RaadTeacher — تقدر تصدّرها من هنا وتستوردها بالتطبيق لاحقًا بسهولة.</p>
+      <p class="note">النسخة الموحّدة متوافقة مع تطبيق الآيفون RaadTeacher — تقدر تصدّرها من هنا وتستوردها بالتطبيق لاحقًا. ملاحظة: ملفات الخطة السنوية المحفوظة داخل برنامج الخطة على الويب لا تدخل هذه النسخة؛ صدّرها من برنامج الخطة نفسه.</p>
       <div class="btn-row">
         <button type="button" class="btn-primary" id="btn-export">تصدير نسخة موحّدة</button>
         <button type="button" class="btn-secondary" id="btn-import">استيراد نسخة موحّدة</button>
@@ -772,8 +772,9 @@
           var countC = 0;
           if (rawS) {
             var parsedS = JSON.parse(rawS);
-            if (parsedS && Array.isArray(parsedS.classes)) {
-              countC = parsedS.classes.length;
+            var stS = parsedS && parsedS.state;
+            if (stS && Array.isArray(stS.levels)) {
+              countC = stS.levels.length;
             }
           }
           if (countC > 0) {
@@ -935,8 +936,10 @@
             showBanner("backup-banner", "تم إلغاء الاستيراد.", "warn");
             return;
           }
+          var beforeImport = buildCombinedBackup();
           try {
             var sections = Object.keys(obj.programs);
+            var failedWrites = 0;
             for (var i = 0; i < sections.length; i++) {
               var sec = sections[i];
               clearSectionKeys(sec);
@@ -945,8 +948,21 @@
               for (var j = 0; j < eKeys.length; j++) {
                 var ek = eKeys[j];
                 if (SECRET_KEYS.has(ek) || TRANSIENT_KEYS.has(ek)) continue;
-                safeSet(ek, entries[ek]);
+                if (!safeSet(ek, entries[ek])) failedWrites++;
               }
+            }
+            if (failedWrites > 0) {
+              // Roll back to the pre-import snapshot; never claim success.
+              var allSections = ["sijilli", "generator", "lesson-plan"];
+              for (var a = 0; a < allSections.length; a++) clearSectionKeys(allSections[a]);
+              var prevPrograms = (beforeImport && beforeImport.programs) || {};
+              Object.keys(prevPrograms).forEach(function (secName) {
+                var prevEntries = prevPrograms[secName];
+                Object.keys(prevEntries).forEach(function (pk) { safeSet(pk, prevEntries[pk]); });
+              });
+              refreshUI();
+              showBanner("backup-banner", "تعذر استيراد النسخة كاملة (المساحة ممتلئة)، فأُعيدت بياناتك السابقة كما كانت ولم يُستورد شيء جزئي.", "err");
+              return;
             }
             refreshUI();
             showBanner("backup-banner", "تم استيراد النسخة الاحتياطية بنجاح (المفاتيح المحلية بقيت محفوظة كما هي).", "ok");

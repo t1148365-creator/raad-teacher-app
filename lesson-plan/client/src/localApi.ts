@@ -787,6 +787,24 @@ export async function importStandaloneBackup(
       lessonDate: typeof p.lessonDate === "string" ? p.lessonDate : "",
       updatedAt: typeof p.updatedAt === "string" ? p.updatedAt : new Date().toISOString(),
     }));
+    // Atomic replace: write new annual files under fresh ids first,
+    // then plans/pointers/header, then swap the annual index last,
+    // and only then delete the old files. Any failure before the
+    // index swap leaves the previous state intact.
+    const oldAnnualMeta = hasAnnualFilesField ? readAnnualMeta() : [];
+    const replacedAnnual: AnnualMeta[] = [];
+    if (hasAnnualFilesField) {
+      const usedAnnualIds = new Set<number>(oldAnnualMeta.map((m) => m.id));
+      let annualNextId = Math.max(0, ...oldAnnualMeta.map((m) => m.id)) + 1;
+      for (const f of incomingAnnual) {
+        let id = annualNextId;
+        while (usedAnnualIds.has(id)) id += 1;
+        usedAnnualIds.add(id);
+        annualNextId = id + 1;
+        await idbPutAnnual(id, f.bytes, f.contentType);
+        replacedAnnual.push({ id, grade: f.grade, name: f.name, contentType: f.contentType });
+      }
+    }
     writePlans(cleanPlans);
     writePointers(incomingPointers);
     if (incomingHeader) {
@@ -798,26 +816,11 @@ export async function importStandaloneBackup(
     if (incomingSchedule) {
       saveSchedule(incomingSchedule);
     }
-
-    // استبدال ملفات الخطة السنوية فقط إن احتوت النسخة على حقل annualFiles
-    // حتى لا تضيع الملفات المحفوظة عند استيراد نسخة قديمة.
-    const replacedAnnual: AnnualMeta[] = [];
     if (hasAnnualFilesField) {
-      for (const m of readAnnualMeta()) {
+      writeAnnualMeta(replacedAnnual);
+      for (const m of oldAnnualMeta) {
         await idbDeleteAnnual(m.id);
       }
-      writeAnnualMeta([]);
-      const usedAnnualIds = new Set<number>();
-      let annualNextId = 1;
-      for (const f of incomingAnnual) {
-        let id = f.id > 0 && !usedAnnualIds.has(f.id) ? f.id : annualNextId;
-        while (usedAnnualIds.has(id)) id += 1;
-        usedAnnualIds.add(id);
-        annualNextId = Math.max(annualNextId, id + 1);
-        await idbPutAnnual(id, f.bytes, f.contentType);
-        replacedAnnual.push({ id, grade: f.grade, name: f.name, contentType: f.contentType });
-      }
-      writeAnnualMeta(replacedAnnual);
     }
 
     return {
