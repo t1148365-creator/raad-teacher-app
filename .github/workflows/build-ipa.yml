@@ -58,6 +58,36 @@ jobs:
               with open(path, encoding="utf-8") as handle:
                   return handle.read()
 
+          def png_colour_type(data):
+              if len(data) < 26 or data[:8] != b"\x89PNG\r\n\x1a\n":
+                  return None
+              return struct.unpack(">IIBB", data[16:26])[3]
+
+          def png_alpha_problem(data):
+              # Empty string when the PNG carries no alpha channel. This is the
+              # same judgement the "Verify IPA contents" step makes; keep both
+              # copies in sync so a build cannot be blocked by one rule and
+              # certified by the other.
+              colour = png_colour_type(data)
+              if colour is None:
+                  return "not a PNG"
+              if colour in (4, 6):
+                  return "colourType=" + str(colour) + " has an alpha channel"
+              if colour == 3:
+                  pos = 8
+                  while pos + 8 <= len(data):
+                      length = struct.unpack(">I", data[pos:pos + 4])[0]
+                      kind = data[pos + 4:pos + 8]
+                      if kind == b"tRNS":
+                          return "colourType=3 has a tRNS transparency chunk"
+                      if kind in (b"IDAT", b"IEND"):
+                          break
+                      pos += 12 + length
+                  return ""
+              if colour in (0, 2):
+                  return ""
+              return "unknown colourType=" + str(colour)
+
           project = read("project.yml")
           match_version = re.search(r'MARKETING_VERSION:\s*"([^"]+)"', project)
           match_build = re.search(r'CURRENT_PROJECT_VERSION:\s*"([^"]+)"', project)
@@ -102,11 +132,32 @@ jobs:
                       problems.append(icon_path + ": not a PNG")
                   else:
                       width, height, depth, colour = struct.unpack(">IIBB", blob[16:26])
-                      if (width, height) != (1024, 1024) or depth != 8 or colour != 2:
+                      # Judge the alpha channel, not the colour type. Xcode
+                      # re-encodes an opaque icon as greyscale (type 0) or
+                      # truecolour (type 2) and App Store Connect accepts both;
+                      # types 4 and 6 carry alpha by definition, and a palette
+                      # image (type 3) only when a tRNS chunk is present
+                      # (ITMS-90717). The previous `colour != 2` test rejected a
+                      # valid greyscale icon and stopped every build before it
+                      # started, contradicting RELEASE.md gate 6.
+                      alpha_problem = png_alpha_problem(blob)
+                      if (width, height) != (1024, 1024) or depth != 8:
                           problems.append(
                               icon_path + ": " + str(width) + "x" + str(height)
+                              + " depth=" + str(depth)
+                              + "; the App Store needs a 1024x1024 8-bit PNG"
+                          )
+                      elif alpha_problem:
+                          problems.append(
+                              icon_path + ": " + alpha_problem
+                              + " (colourType=" + str(colour) + ")"
+                              + "; the App Store rejects an icon with an alpha channel (ITMS-90717)"
+                          )
+                      else:
+                          print(
+                              "PASS icon " + str(width) + "x" + str(height)
                               + " depth=" + str(depth) + " colourType=" + str(colour)
-                              + "; the App Store needs a 1024x1024 8-bit RGB PNG with no alpha channel"
+                              + " has no alpha channel"
                           )
 
           source_path = "web/altstore-source.json"
