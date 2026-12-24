@@ -86,12 +86,12 @@ G 'function splitCells' "$S"
 G '-webkit-text-fill-color:#c62828' "$S"
 ok "sijilli 1.2.7 gates (publish buttons, Excel XML, 5MB import guard, grade parsers)"
 
-# Generator 1.3.5 (bank 5935, checked in web/build-pages.py)
-G '1.3.5' "$G2"
+# Generator 1.3.6 (bank 5935, checked in web/build-pages.py)
+G '1.3.6' "$G2"
 N './assets/' "$G2"
 G 'localStorage.getItem' "$G2"
 N '__raadStorage' "$G2"
-ok "generator 1.3.5 gates (native storage, no ./assets/, no legacy storage key)"
+ok "generator 1.3.6 gates (native storage, no ./assets/, no legacy storage key)"
 
 # Lesson plan 1.9.0
 G 'الخطة اليومية والسنوية' "$L"

@@ -116,7 +116,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     )
     check(
         "generator runtime & bridge markers",
-        "1.3.5" in gen
+        "1.3.6" in gen
         and "__raadReceiveIntent" in gen
         and "localStorage.getItem" in gen
         and "__raadStorage" not in gen,

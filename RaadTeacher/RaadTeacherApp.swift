@@ -55,7 +55,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
     var version: String {
         switch self {
         case .sijilli: return "1.2.7"
-        case .generator: return "1.3.5"
+        case .generator: return "1.3.6"
         case .lessonPlan: return "1.9.0"
         }
     }
