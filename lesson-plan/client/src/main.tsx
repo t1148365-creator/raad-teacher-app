@@ -3,20 +3,13 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { installInitialFont } from "./fonts";
 import "./theme.css";
 
-// خطوط عربية بلا حجب: الواجهة تطلع فورًا بخط النظام وتتبدّل
-// الخطوط من توصل، بدل صفحة بيضاء تنتظر خادم خطوط على شبكة بطيئة.
-for (const [rel, href] of [
-  ["preconnect", "https://fonts.googleapis.com"],
-  ["preconnect", "https://fonts.gstatic.com"],
-  ["stylesheet", "https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap"],
-] as const) {
-  const l = document.createElement("link");
-  l.rel = rel; l.href = href;
-  if (href.includes("gstatic")) l.crossOrigin = "anonymous";
-  document.head.appendChild(l);
-}
+// خط raad المحفوظ (v1.9.0) ينطبق قبل أول رسم حتى ما تومض الواجهة
+// بخط ثم تتبدّل، وتحميله بلا حجب عبر fonts.css المشتركة: الواجهة
+// تطلع فورًا بخط احتياطي وتتبدّل من يوصل الخط.
+installInitialFont();
 
 const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
 if (!rootEl) {

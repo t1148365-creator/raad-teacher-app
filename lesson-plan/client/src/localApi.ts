@@ -555,43 +555,66 @@ function draftPrompt(a: DraftArgs): string {
 `;
 }
 
-async function callGeminiText(prompt: string, apiKey: string, jsonMode: boolean): Promise<string> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 45_000);
-  try {
-    const res = await fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: jsonMode
-          ? { responseMimeType: "application/json", temperature: 0.45 }
-          : { temperature: 0.45 },
-      }),
-    });
-    if (!res.ok) {
-      if (res.status === 429) throw new Error("خدمة الكتابة مزدحمة هالمرة (429)");
-      if (res.status === 401 || res.status === 403) {
-        throw new Error("مفتاح Gemini غير صالح أو مرفوض");
+/**
+ * استدعاء Gemini السريع (v1.9.0): thinkingBudget صفر حتى ما يصرف
+ * النموذج وقته بالتفكير قبل الكتابة، وسقف إخراج لكل قسم على
+ * كدّه (512 للرأس والذيل، 768 لتنفيذ الدرس وإعادة الصياغة)،
+ * ومهلة 25 ثانية للمحاولة ومحاولتان بس، فأسوأ حال يرجع البديل
+ * المحلي الكامل بسرعة بدل تعليق التوليد. المفتاح يروح بترويسة
+ * x-goog-api-key لا بالرابط، حتى ما ينكتب بسجلات الخوادم الوسيطة.
+ */
+const GEMINI_TIMEOUT_MS = 25_000;
+const GEMINI_ATTEMPTS = 2;
+
+async function callGeminiText(
+  prompt: string, apiKey: string, jsonMode: boolean, maxOutputTokens: number,
+): Promise<string> {
+  let lastError: Error = new Error("تعثّر الاتصال بخدمة Gemini");
+  for (let attempt = 1; attempt <= GEMINI_ATTEMPTS; attempt++) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+    try {
+      const res = await fetch(GEMINI_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            ...(jsonMode ? { responseMimeType: "application/json" } : {}),
+            temperature: 0.45,
+            maxOutputTokens,
+            thinkingConfig: { thinkingBudget: 0 },
+          },
+        }),
+      });
+      if (!res.ok) {
+        // مفتاح مرفوض ما يتصلّح بإعادة المحاولة؛ نرجع فورًا للبديل المحلي
+        if (res.status === 401 || res.status === 403) {
+          throw new Error("مفتاح Gemini غير صالح أو مرفوض");
+        }
+        throw new Error(res.status === 429
+          ? "خدمة الكتابة مزدحمة هالمرة (429)"
+          : `تعثّر الاتصال بخدمة Gemini (${res.status})`);
       }
-      throw new Error(`تعثّر الاتصال بخدمة Gemini (${res.status})`);
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = data.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("").trim() ?? "";
+      if (!text) throw new Error("رد خدمة الكتابة وصل فارغًا");
+      return text;
+    } catch (e) {
+      lastError = e instanceof Error && e.name === "AbortError"
+        ? new Error("خدمة الكتابة ما ردّت ضمن 25 ثانية")
+        : e instanceof Error ? e : new Error(String(e));
+      if (/غير صالح أو مرفوض/.test(lastError.message)) break;
+    } finally {
+      window.clearTimeout(timer);
     }
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("").trim() ?? "";
-    if (!text) throw new Error("رد خدمة الكتابة وصل فارغًا");
-    return text;
-  } catch (e) {
-    if (e instanceof Error && e.name === "AbortError") {
-      throw new Error("خدمة الكتابة ما ردّت ضمن المهلة");
-    }
-    throw e;
-  } finally {
-    window.clearTimeout(timer);
   }
+  throw lastError;
 }
+
 
 function parseJsonObject(raw: string): Record<string, unknown> {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
@@ -995,14 +1018,21 @@ export const localApi = {
     }
 
     const prompt = `${lessonContext(args)}\n\nأعد JSON فقط بهذه المفاتيح: {"title": string (8 كلمات كحد أقصى), "specialGoal": string (20 كلمة كحد أقصى), "objectives": string[] (5 أهداف سلوكية قابلة للقياس بصيغة «أن يعرّف/يعدد/يقارن/يرسم/يوضح الطالب…» كل هدف 14 كلمة كحد أقصى ودون ترقيم)}.`;
-    const obj = parseJsonObject(await callGeminiText(prompt, key, true));
+    let obj: Record<string, unknown>;
+    try {
+      obj = parseJsonObject(await callGeminiText(prompt, key, true, 512));
+    } catch {
+      // بديل محلي كامل بلا تخزين مؤقت، حتى محاولة لاحقة بمفتاح
+      // شغّال ما ترجع لها الصياغة المحلية من الذاكرة
+      return { ...localHead(args.topics, args.chapter, args.lessonType), cached: false };
+    }
     const result = {
       title: typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : args.topics.join(" + "),
       specialGoal:
-        typeof obj.specialGoal === "string"
+        typeof obj.specialGoal === "string" && obj.specialGoal.trim()
           ? obj.specialGoal.trim()
           : localHead(args.topics, args.chapter, args.lessonType).specialGoal,
-      objectives: Array.isArray(obj.objectives)
+      objectives: Array.isArray(obj.objectives) && obj.objectives.some((x) => typeof x === "string" && x.trim())
         ? obj.objectives.filter((x): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 6)
         : localHead(args.topics, args.chapter, args.lessonType).objectives,
     };
@@ -1032,7 +1062,12 @@ export const localApi = {
     }
 
     const prompt = `${lessonContext(args)}\n\nأعد JSON فقط بهذه المفاتيح: {"evaluation": string (خمسة أسئلة قصيرة مرقمة 1- إلى 5-، كل سؤال 12 كلمة كحد أقصى بسطر واحد، تغطي المواضيع كلها وبينها تعليل أو رسم إن ناسب), "homework": string (20 كلمة كحد أقصى، محدد من الكتاب أو أسئلة الفصل)}.${args.lessonType === "امتحان" ? " الحصة امتحان: التقويم أسئلة الامتحان نفسها." : ""}`;
-    const obj = parseJsonObject(await callGeminiText(prompt, key, true));
+    let obj: Record<string, unknown>;
+    try {
+      obj = parseJsonObject(await callGeminiText(prompt, key, true, 512));
+    } catch {
+      return { ...localTail(args.topics, args.chapter, args.lessonType), cached: false };
+    }
     const fallback = localTail(args.topics, args.chapter, args.lessonType);
     const result = {
       evaluation: typeof obj.evaluation === "string" && obj.evaluation.trim() ? obj.evaluation.trim() : fallback.evaluation,
@@ -1082,7 +1117,15 @@ export const localApi = {
                   ? 48
                   : 42;
     const prompt = `${lessonContext(args)}\n\nاكتب فقرة تنفيذ الدرس ${args.count > 1 ? `للموضوع ${args.index + 1} من ${args.count} فقط: ${args.group.join("، ")} (بقية المواضيع لها فقراتها)` : `لمواضيع الدرس: ${args.group.join("، ")}`}. عنوان الموضوع وحده في سطر، ثم فقرة واحدة ${words} كلمة كحد أقصى لا تتجاوزه بصيغة المدرّس: ماذا يشرح، ماذا يرسم على السبورة أو يعرض، سؤالا مناقشة أثناء العرض، والنقطة المهمة امتحانيًا إن وُجدت. لا تنسخ نص الكتاب، ولا مقدمة ولا تقويم هنا.${args.lessonType === "عملي" ? " الحصة عملية: فحص أو شرائح مجهرية ورسم ما يراه الطالب." : ""}${args.lessonType === "امتحان" ? " الحصة امتحان: ترتيبه وتوزيع وقته ومراجعة سريعة قبله، لا شرح جديد." : ""}${args.count > 1 && args.index === args.count - 1 ? " هذه آخر فقرة: اختمها بجملة تلخيص واحدة لمواضيع اليوم." : ""}`;
-    const text = (await callGeminiText(prompt, key, false)).trim();
+    let text: string;
+    try {
+      text = (await callGeminiText(prompt, key, false, 768)).trim();
+    } catch {
+      return {
+        text: localPart(args.group, args.chapter, args.lessonType, args.index, args.count),
+        cached: false,
+      };
+    }
     setCachedValue(cacheKey, text);
     return { text, cached: false };
   },
@@ -1095,8 +1138,7 @@ export const localApi = {
     section: RegenerateSectionKey;
     current: string;
   }): Promise<{ text: string; objectives: string[] }> {
-    const key = getGeminiApiKey();
-    if (!key) {
+    const localSection = (): { text: string; objectives: string[] } => {
       if (args.section === "specialGoal") {
         return { text: localHead(args.topics, args.chapter, args.lessonType).specialGoal, objectives: [] };
       }
@@ -1120,7 +1162,9 @@ export const localApi = {
         return { text: localTail(args.topics, args.chapter, args.lessonType).evaluation, objectives: [] };
       }
       return { text: localTail(args.topics, args.chapter, args.lessonType).homework, objectives: [] };
-    }
+    };
+    const key = getGeminiApiKey();
+    if (!key) return localSection();
 
     const names: Record<RegenerateSectionKey, string> = {
       specialGoal: "الهدف الخاص",
@@ -1132,9 +1176,14 @@ export const localApi = {
       homework: "الواجب البيتي",
     };
     const prompt = `${draftPrompt(args)}\n\nأعد صياغة قسم واحد فقط هو «${names[args.section]}» بصياغة جديدة أفضل من الحالية، وأقصر منها أو باختصارها نفسه: الهدف الخاص 20 كلمة، كل هدف سلوكي 14، الوسائل 12، المقدمة 40، كل سؤال تقويم 12، الواجب 20، وتنفيذ الدرس 85 كلمة لكل موضوع، حتى تدخل الخطة كلها صفحة A4 واحدة بخط مقروء.\nالنص الحالي للقسم:\n${args.current || "(فارغ)"}\n\nأعد JSON فقط بهذه المفاتيح: {"text": string, "objectives": string[]} (إن كان القسم الأهداف السلوكية فضع القائمة في objectives دون ترقيم، وإلا اتركها فارغة).`;
-    const obj = parseJsonObject(await callGeminiText(prompt, key, true));
+    let obj: Record<string, unknown>;
+    try {
+      obj = parseJsonObject(await callGeminiText(prompt, key, true, 768));
+    } catch {
+      return localSection();
+    }
     return {
-      text: typeof obj.text === "string" ? obj.text.trim() : args.current,
+      text: typeof obj.text === "string" && obj.text.trim() ? obj.text.trim() : localSection().text,
       objectives: Array.isArray(obj.objectives)
         ? obj.objectives.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
         : [],

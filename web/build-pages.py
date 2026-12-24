@@ -67,7 +67,7 @@ def compute_build_id() -> str:
     h = hashlib.sha256()
     for name in PROGRAMS:
         h.update((RESOURCES / f"{name}.html.gz.b64").read_bytes())
-    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js", "altstore-source.json"):
+    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js", "altstore-source.json", "fonts.css"):
         h.update((WEB_DIR / fname).read_bytes())
     return h.hexdigest()[:10]
 
@@ -88,9 +88,9 @@ def verify_programs(decoded: dict[str, str]) -> None:
     lp = decoded["lesson-plan"]
 
     check(
-        "sijilli 1.2.5, excel & 5MB guards",
-        "الإصدار 1.2.5" in sij
-        and 'content="1.2.5"' in sij
+        "sijilli 1.2.7, excel & 5MB guards",
+        "الإصدار 1.2.7" in sij
+        and 'content="1.2.7"' in sij
         and "btn-telegram-publish" in sij
         and "مشاركة (واتساب وغيره)" in sij
         and "remedial-alert" in sij
@@ -104,7 +104,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     check("generator standalone bank present", m is not None)
     bank = json.loads(m.group(1))
     qs = bank["questions"]
-    check("generator question bank count", len(qs) == 5933, str(len(qs)))
+    check("generator question bank count", len(qs) == 5935, str(len(qs)))
     unsolved = sum(1 for x in qs if x.get("needsAnswer")) + sum(
         1 for x in qs if not str(x.get("a") or "").strip()
     )
@@ -116,18 +116,35 @@ def verify_programs(decoded: dict[str, str]) -> None:
     )
     check(
         "generator runtime & bridge markers",
-        "1.3.6" in gen
+        "1.3.5" in gen
         and "__raadReceiveIntent" in gen
         and "localStorage.getItem" in gen
         and "__raadStorage" not in gen,
     )
 
     check(
-        "lesson-plan 1.8.4 offline, annual backup & bridge markers",
+        "lesson-plan 1.9.0 offline, fonts, annual backup & bridge markers",
         "الخطة اليومية والسنوية" in lp
+        and "v1.9.0" in lp
         and "openExamScope" in lp
         and "annualFiles" in lp
+        and "footerNote" in lp
+        and "fonts.css" in lp
+        and "x-goog-api-key" in lp
+        and "thinkingBudget" in lp
+        and "?key=" not in lp
         and "@hatch/space-sdk" not in lp,
+    )
+
+    fonts_css = (WEB_DIR / "fonts.css").read_text(encoding="utf-8")
+    app_fonts_css = (RESOURCES / "fonts.css").read_text(encoding="utf-8")
+    families = sorted(set(re.findall(r"font-family: '([^']+)'", fonts_css)))
+    check(
+        "shared fonts.css 34 faces, 7 families, app == web",
+        fonts_css.count("@font-face") == 34
+        and len(families) == 7
+        and fonts_css == app_fonts_css,
+        ", ".join(families),
     )
 
     combined = sij + gen + lp
@@ -207,7 +224,7 @@ def main() -> None:
         (out_dir / f"{name}.html").write_text(injected, encoding="utf-8")
 
     version, build = app_version()
-    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js", "altstore-source.json"):
+    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js", "altstore-source.json", "fonts.css"):
         content = (WEB_DIR / fname).read_text(encoding="utf-8")
         if fname in ("sw.js", "index.html", "web-shell.js"):
             content = content.replace("__BUILD_ID__", build_id)

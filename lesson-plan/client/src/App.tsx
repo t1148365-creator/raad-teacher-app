@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ACTION_FIELDS as FIELDS, SafeAreaTopScrim, fileToBase64 } from "./sdkShim";
 import {
 ArrowDown, ArrowRight, ArrowUp, CalendarDays, Check, ChevronDown, Copy, Download, ExternalLink, Eye, FileText, GripVertical, Image as ImageIcon, Layers,
-ChevronLeft, ChevronRight, Loader2, Maximize, MessageCircle, Pencil, Plus, Printer, RefreshCw, Save, Send, Share2, Sparkles, Trash2, Upload, X, ZoomIn, ZoomOut,
+ChevronLeft, ChevronRight, Loader2, Maximize, MessageCircle, Pencil, Plus, Printer, RefreshCw, Save, Send, Share2, Sparkles, Trash2, Type, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import {
   api, buildChapterDates, exportStandaloneBackup, getGeminiApiKey, importStandaloneBackup,
@@ -17,6 +17,10 @@ import {
   type PlanIssue, type RenderedPlan, type SheetHeader,
 } from "./planSheet";
 import { PrintPreview } from "./PrintPreview";
+import {
+  FONT_CHOICES, applyFontChoice, fontChoice, loadAllFontStylesheets,
+  loadStoredFontId, storeFontId, waitForFont, type FontId,
+} from "./fonts";
 import { ByteCache } from "./byteCache";
 import { CURRICULUM, LESSON_TYPES, METHODS, SAMPLES, detectedAnnualGrade, emptyPlan, localAids, localHead, localIntro, localPart, localTail, type PlanData } from "./data";
 import { pointerForIndex, resolvePointer, topicIdAt } from "./pointer";
@@ -131,7 +135,7 @@ async function retryQuiet<T>(fn: () => Promise<T>, attempts = 4): Promise<T> {
  * مولّد الأسئلة (planSheet.ts) — لا تصوير شاشة بعد اليوم، فلا قصّ
  * ولا إزاحة، والخطة الأطول من ورقة تطلع صفحتين نظيفتين. */
 async function buildPdf(
-  plans: Plan[], header: SheetHeader,
+  plans: Plan[], header: SheetHeader, fontId: FontId,
   onPage?: (done: number, total: number, bytes: number) => void,
 ) {
   const list: RenderedPlan[] = new Array(plans.length) as RenderedPlan[];
@@ -155,7 +159,7 @@ async function buildPdf(
       const i = next++;
       // نسلّم الخيط للواجهة بين خطة وخطة حتى لا تجمد عند دمج أوراق كثيرة
       await new Promise<void>((r) => setTimeout(r, 0));
-      const r = await renderPlanPages(plans[i]!, false, header);
+      const r = await renderPlanPages(plans[i]!, false, header, fontId);
       list[i] = r;
       done += 1;
       bytes += r.pages.reduce((a, p) => a + p.pdf.bytes.length, 0);
@@ -167,10 +171,11 @@ async function buildPdf(
   return { blob, pages, pageCounts: list.map((r) => r.pages.length) };
 }
 
-/** مفتاح ملف مجهّز مسبقًا: الخطط بترتيبها وترويستها، فأي تعديل
- * بأي خطة أو بالترويسة يبطل التجهيز وحده دون ما ننتبه له يدويًا. */
-const pdfKey = (plans: Plan[], header: SheetHeader) =>
-  plans.map((p) => planKey(p, header)).join("\u0001");
+/** مفتاح ملف مجهّز مسبقًا: الخطط بترتيبها وترويستها وخطها، فأي
+ * تعديل بأي خطة أو بالترويسة أو تبديل الخط يبطل التجهيز وحده
+ * دون ما ننتبه له يدويًا. */
+const pdfKey = (plans: Plan[], header: SheetHeader, fontId: FontId) =>
+  plans.map((p) => planKey(p, header, fontId)).join("\u0001");
 
 /** فحص الملف المجهّز قبل إتاحة المشاركة: الحجم والنوع والتوقيع،
  * وللـ PDF عدد الصفحات من بنيته نفسها مقابل عدد الأوراق المختارة.
@@ -488,6 +493,62 @@ function HeaderSettings({ header, onChange, state, subject }: {
 
 /** شريط تقدم تجهيز ملف: المرحلة وعدد الأوراق والحجم لحد هسه، حتى
  * ملف عشر أوراق ما يبين واقفًا وهو دا يشتغل. */
+/**
+ * اختيار خط البرنامج والورقة (v1.9.0): أحد عشر خطًا عربيًا،
+ * عادية بجهاز raad ومشهورة مفتوحة، كل خيار معروض بخطه نفسه.
+ * الاختيار ينحفظ على الجهاز ويمشي على الواجهة ومعاينة الخطة
+ * ورسم الورقة وPDF والطباعة؛ ترويسة الورقة الرسمية تبقى أميري.
+ * القسم مطوي حتى ما يزحم الواجهة، وخطوط القائمة كلها تُحمَّل
+ * من تنفتح أول مرة.
+ */
+function FontSettings({ fontId, onChange }: {
+  fontId: FontId; onChange: (id: FontId) => void;
+}) {
+  useEffect(() => { loadAllFontStylesheets(); }, []);
+  return (
+    <div className="pb-4">
+      <p className="mt-1 text-[12px] leading-relaxed text-[var(--dim)]">
+        الخط يمشي على البرنامج كله وعلى ورقة الخطة ومعاينتها وملف PDF والطباعة، وينحفظ على جهازك فيبقى مثل ما اخترته.
+        ترويسة الورقة الرسمية (جمهورية العراق / وزارة التربية) تبقى بخط أميري. الخطوط المشهورة تُحمَّل من النت مرة وحدة؛
+        بلا نت يطلع خط احتياطي من جهازك لحد ما يرجع.
+      </p>
+      {(["عادية", "مشهورة وممتازة"] as const).map((group) => (
+        <div key={group}>
+          <p className="mt-3.5 text-[13px] font-bold">خطوط {group}</p>
+          <div className="mt-1.5 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label={`خطوط ${group}`}>
+            {FONT_CHOICES.filter((f) => f.group === group).map((f) => {
+              const on = f.id === fontId;
+              return (
+                <button key={f.id} type="button" role="radio" aria-checked={on}
+                  aria-label={`خط ${f.label} ${f.latin}`}
+                  onClick={() => onChange(f.id)}
+                  className={`rounded-2xl border px-3.5 py-3 text-right transition-colors ${on
+                    ? "border-[var(--accent)] bg-[#c6e265]/25 ring-2 ring-[var(--accent)]"
+                    : "border-[var(--border)] bg-[var(--surface)]"}`}>
+                  <span className="flex items-center gap-2">
+                    <span className="text-[17px] font-bold leading-snug" style={{ fontFamily: f.stack }}>
+                      {f.label}
+                    </span>
+                    <span dir="ltr" className="text-[11px] font-medium text-[var(--dim)]">{f.latin}</span>
+                    {on && (
+                      <span className="ms-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] font-bold text-[var(--on-accent)]">
+                        <Check size={12} /> مختار
+                      </span>
+                    )}
+                  </span>
+                  <span className="mt-1 block text-[15px] leading-relaxed text-[var(--dim)]" style={{ fontFamily: f.stack }}>
+                    الخلية العصبية والتشجرات ١٢٣
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function PrepBar({ label, done, total, bytes, dark = true }: {
   label: string; done: number; total: number; bytes: number; dark?: boolean;
 }) {
@@ -568,6 +629,17 @@ export function App() {
   const [chapterMode, setChapterMode] = useState(restored?.chapterMode ?? false);
   const [perPlan, setPerPlan] = useState(restored?.perPlan ?? 2);
   const [chapterScope, setChapterScope] = useState<"all" | "rest">(restored?.chapterScope ?? "all");
+  // خط البرنامج والورقة (v1.9.0): محفوظ على الجهاز، وتبديله
+  // يطبّقه على الواجهة فورًا ويعيد رسم الورقة والمعاينة وPDF
+  // بمفتاح الرسم نفسه، دون مساس ببيانات أي خطة محفوظة
+  const [fontId, setFontIdState] = useState<FontId>(loadStoredFontId);
+  const setFontId = (id: FontId) => {
+    setFontIdState(id);
+    storeFontId(id);
+    applyFontChoice(fontChoice(id));
+    void waitForFont(fontChoice(id));
+    logEvent(`تبدّل خط البرنامج والورقة إلى ${fontChoice(id).latin}`);
+  };
   const [schedule, setScheduleState] = useState<ScheduleConfig>(() => loadSchedule());
   const [holidayDraft, setHolidayDraft] = useState("");
   const setSchedule = (next: ScheduleConfig) => setScheduleState(saveSchedule(next));
@@ -847,7 +919,10 @@ export function App() {
     // بصياغة كاملة: raad يطبع لحظة الاكتمال، فالخطة ما تطلع ناقصة
     // ولا تطلب منه تدقيقًا أو إعادة كتابة لاحقة.
     const attempt = <T,>(key: string, fn: () => Promise<T>, local: () => T) =>
+      // محاولتا Gemini ومهلتهما داخل localApi نفسه (25 ثانية × 2)،
+      // فالمسبح هنا مقعد واحد بلا إعادة ولا سباق مكرر فوقهما
       aiSection(fn, {
+        attempts: 1, hedge: false, timeoutMs: 55_000,
         onRetry: (n, e) => {
           logEvent(`قسم ${key}: إعادة محاولة ${n} (${failureReason(e)})`);
           if (genId.current === id) setGen((prev) => (prev ? { ...prev, retrying: [...new Set([...(prev.retrying ?? []), key])] } : prev));
@@ -961,7 +1036,7 @@ export function App() {
         .filter((x): x is { i: number; p: NonNullable<ReturnType<typeof byId.get>> } => !!x?.p);
       if (!ordered.length) throw new Error("خطط الفصل ما انلقت بالمكتبة");
       const plans: Plan[] = ordered.map(({ p }) => ({ id: p.id, grade: p.grade, chapter: p.chapter, date: p.lessonDate, data: p.data }));
-      const { blob, pages, pageCounts } = await buildPdf(plans, header,
+      const { blob, pages, pageCounts } = await buildPdf(plans, header, fontId,
         (done, total, bytes) => setBatchMsg(`دا أجهّز أوراق الفصل… خطة ${done} من ${total} · ${fmtSize(bytes)} لحد هسه`));
       const text = plans.map((pl, i) => `===== الخطة ${i + 1} من ${plans.length} =====\n${planToText(pl, header.school)}`).join("\n\n");
       const full = ordered.length === job.groups.length;
@@ -1052,7 +1127,7 @@ export function App() {
             logEvent(`فصل كامل: تقديم المؤشر فشل بعد خطة ${i + 1} (${why})`);
           }
           void qc.invalidateQueries({ queryKey: ["all"] });
-          void renderPlanPages({ grade: job.grade, chapter: job.chapter, date: job.dates[i]!, data }, false, header).catch(() => undefined);
+          void renderPlanPages({ grade: job.grade, chapter: job.chapter, date: job.dates[i]!, data }, false, header, fontId).catch(() => undefined);
           logEvent(`فصل كامل: انحفظت خطة ${i + 1} من ${job.groups.length}`);
         } catch (e) {
           commit({ failed: [...new Set([...job.failed, i])],
@@ -1073,6 +1148,7 @@ export function App() {
             commit({ active: [...new Set([...(job.active ?? []), i])], failed: job.failed.filter((x) => x !== i) });
             return fn();
           }, {
+            attempts: 1, hedge: false, timeoutMs: 55_000,
             stopped: () => batchStop.current,
             onRetry: (n, e) => {
               logEvent(`فصل كامل: خطة ${i + 1} قسم ${name} إعادة ${n} (${failureReason(e)})`);
@@ -1331,6 +1407,8 @@ export function App() {
         header={header}
         onHeader={updateHeader}
         headerState={headerState}
+        fontId={fontId}
+        onFont={setFontId}
         backLabel={previewReturn ? "رجوع لمعاينة الفصل" : undefined}
         onBack={() => {
           genId.current += 1; setGen(null); setRestoredNotice("");
@@ -1367,7 +1445,7 @@ export function App() {
               <p className="text-[22px] font-bold leading-snug">خطة درس الغد،<br />بثلاث خطوات.</p>
               <p className="mt-1 text-[13px] text-white/65">الثالث متوسط والسادس العلمي · على فورمتك الرسمية</p>
             </div>
-            <span className="shrink-0 rounded-full bg-[#c6e265] px-2.5 py-1 text-[11px] font-bold text-[#0b3b39]" dir="ltr">v1.8.4</span>
+            <span className="shrink-0 rounded-full bg-[#c6e265] px-2.5 py-1 text-[11px] font-bold text-[#0b3b39]" dir="ltr">v1.9.0</span>
           </div>
           <nav className="mt-4 flex gap-1 rounded-2xl bg-white/10 p-1" aria-label="أقسام البرنامج">
             {([["new", "خطة جديدة"], ["saved", `خططي${all.data ? ` (${all.data.plans.length})` : ""}`], ["samples", "النموذجان"]] as const).map(([v, l]) => (
@@ -1825,6 +1903,7 @@ export function App() {
           <SavedPlans
             plans={all.data?.plans ?? []}
             header={header}
+            fontId={fontId}
             loading={all.isPending}
             onOpen={(pl) => { setGen(null); openPlan({ id: pl.id, grade: pl.grade, chapter: pl.chapter, date: pl.lessonDate, data: pl.data }); }}
             onCopy={(pl) => copyPlan.mutate(pl)}
@@ -1857,6 +1936,18 @@ export function App() {
         )}
 
         <details className="group mt-8 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-1">
+          <summary className="flex cursor-pointer list-none items-center gap-2 py-3.5 font-semibold [&::-webkit-details-marker]:hidden">
+            <Type size={17} className="text-[var(--accent)]" />
+            خط البرنامج والورقة
+            <span className="min-w-0 truncate text-xs font-normal text-[var(--dim)]">
+              {fontChoice(fontId).label} — غيّره من هنا
+            </span>
+            <ChevronDown size={18} className="ms-auto shrink-0 transition-transform group-open:rotate-180" />
+          </summary>
+          <FontSettings fontId={fontId} onChange={setFontId} />
+        </details>
+
+        <details className="group mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-1">
           <summary className="flex cursor-pointer list-none items-center gap-2 py-3.5 font-semibold [&::-webkit-details-marker]:hidden">
             <Pencil size={17} className="text-[var(--accent)]" />
             ترويسة الورقة
@@ -2077,6 +2168,7 @@ export function App() {
           plans={groupPreview.plans}
           index={groupPreview.index}
           header={header}
+          fontId={fontId}
           onIndex={(i) => setGroupPreview((v) => (v ? { ...v, index: i } : v))}
           onClose={() => setGroupPreview(null)}
           onHeader={updateHeader}
@@ -2100,8 +2192,8 @@ type SavedPlan = { id: number; grade: number; chapter: string; title: string; le
  * تحديد متعدد (أو كل ما بين خطتين)، ترتيب الصفحات بالأسهم، ثم ملف
  * واحد يُشارك لواتساب أو تيليغرام أو يُنزَّل.
  */
-function SavedPlans({ plans, header, loading, onOpen, onCopy, onDelete, onPreviewGroup }: {
-  plans: SavedPlan[]; header: SheetHeader; loading: boolean;
+function SavedPlans({ plans, header, fontId, loading, onOpen, onCopy, onDelete, onPreviewGroup }: {
+  plans: SavedPlan[]; header: SheetHeader; fontId: FontId; loading: boolean;
   onOpen: (p: SavedPlan) => void; onCopy: (p: SavedPlan) => void; onDelete: (id: number) => void;
   onPreviewGroup: (name: string, list: SavedPlan[]) => void;
 }) {
@@ -2198,9 +2290,9 @@ function SavedPlans({ plans, header, loading, onOpen, onCopy, onDelete, onPrevie
   // وبفحص الملف بشرائح، والذواكر محدودة البايتات أصلًا.
   const prepTarget = chosen.length ? chosen : plans.length <= 16 ? byDate : [];
   const prepKey = useMemo(
-    () => (prepTarget.length ? pdfKey(asPlans(prepTarget), header) : ""),
+    () => (prepTarget.length ? pdfKey(asPlans(prepTarget), header, fontId) : ""),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [JSON.stringify(prepTarget.map((x) => x.id)), JSON.stringify(header), plans],
+    [JSON.stringify(prepTarget.map((x) => x.id)), JSON.stringify(header), plans, fontId],
   );
   useEffect(() => {
     if (!prepKey || !prepTarget.length) { setPrep(null); return; }
@@ -2210,7 +2302,7 @@ function SavedPlans({ plans, header, loading, onOpen, onCopy, onDelete, onPrevie
     const t = setTimeout(() => {
       const list = asPlans(prepTarget);
       setPrep({ label: chosen.length ? "دا أجهّز ملف المحدد بالخلفية…" : "دا أجهّز أوراقك بالخلفية…", done: 0, total: list.length, bytes: 0 });
-      buildPdf(list, header, (done, total, bytes) => {
+      buildPdf(list, header, fontId, (done, total, bytes) => {
         if (!dead) setPrep((v) => (v ? { ...v, done, total, bytes } : v));
       }).then((r) => {
         const kept = readyRef.current.set(prepKey, r, r.blob.size + prepKey.length * 2);
@@ -2235,9 +2327,9 @@ function SavedPlans({ plans, header, loading, onOpen, onCopy, onDelete, onPrevie
     setBusy(`${busyKey}:${intent}`); setMsg("");
     try {
       const list = asPlans(snapshot);
-      const ready = readyRef.current.get(pdfKey(list, header));
+      const ready = readyRef.current.get(pdfKey(list, header, fontId));
       if (!ready) setProgress({ label: `دا أجهّز ${sheetsLabel(snapshot.length)} بملف واحد…`, done: 0, total: snapshot.length, bytes: 0 });
-      const { blob, pages, pageCounts } = ready ?? await buildPdf(list, header,
+      const { blob, pages, pageCounts } = ready ?? await buildPdf(list, header, fontId,
         (done, total, bytes) => setProgress({ label: "دا أرسم الأوراق وأضغطها…", done, total, bytes }));
       const grades = [...new Set(snapshot.map((x) => x.grade))];
       const who = grades.length === 1 ? CURRICULUM[grades[0]!]!.label : "الأحياء";
@@ -2851,11 +2943,12 @@ function AnnualPanel({ files }: { files: { id: number; grade: number; name: stri
   );
 }
 
-function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialScroll, onScrollConsumed, onChange, header, onHeader, headerState, onBack, onNext, onRewrite, backLabel }: {
+function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialScroll, onScrollConsumed, onChange, header, onHeader, headerState, fontId, onFont, onBack, onNext, onRewrite, backLabel }: {
   plan: Plan; gen: GenState | null; mode: "edit" | "preview"; onMode: (m: "edit" | "preview") => void;
   restoredNotice: string; initialScroll: number; onScrollConsumed: () => void;
   onChange: React.Dispatch<React.SetStateAction<Plan | null>>;
   header: SheetHeader; onHeader: (h: SheetHeader) => void; headerState: string;
+  fontId: FontId; onFont: (id: FontId) => void;
   onBack: () => void; onNext: () => void; onRewrite: () => void; backLabel?: string;
 }) {
   // ورقة مستعادة ترجع لموضع تمريرها، وورقة فُتحت هسه تبدأ من الأعلى.
@@ -2982,11 +3075,11 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
   const [renderError, setRenderError] = useState("");
   const [printOpen, setPrintOpen] = useState(false);
   const renderedRef = useRef<RenderedPlan | null>(null);
-  const currentKey = planKey(plan, header);
+  const currentKey = planKey(plan, header, fontId);
   useEffect(() => {
     let dead = false;
     const t = setTimeout(() => {
-      renderPlanPages(plan, true, header).then((r) => {
+      renderPlanPages(plan, true, header, fontId).then((r) => {
         if (dead) { releaseRendered(r); return; }
         releaseRendered(renderedRef.current);
         renderedRef.current = r;
@@ -3014,8 +3107,8 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
     return () => { dead = true; clearTimeout(t); };
   }, [rendered, currentKey, writing]);
   const ensureRendered = async (): Promise<RenderedPlan> => {
-    if (renderedRef.current?.key === planKey(plan, header)) return renderedRef.current;
-    const r = await renderPlanPages(plan, true, header);
+    if (renderedRef.current?.key === planKey(plan, header, fontId)) return renderedRef.current;
+    const r = await renderPlanPages(plan, true, header, fontId);
     releaseRendered(renderedRef.current);
     renderedRef.current = r;
     setRendered(r);
@@ -3096,7 +3189,7 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
       return aiSection(() => api.regenerateSection({
         grade: plan.grade, chapter: plan.chapter, topics: d.topics, lessonType: d.lessonType, section,
         current: section === "objectives" ? d.objectives.join("\n") : String(d[section] ?? ""),
-      }), { attempts: 3, timeoutMs: 135_000 }).then((r) => ({ section, ...r }));
+      }), { attempts: 1, hedge: false, timeoutMs: 55_000 }).then((r) => ({ section, ...r }));
     },
     onSuccess: ({ section, text, objectives }) => {
       if (section === "objectives" && objectives.length) set({ objectives: objectives.slice(0, 6) });
@@ -3281,6 +3374,17 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
               </summary>
               <HeaderSettings header={header} onChange={onHeader} state={headerState}
                 subject={d.subject || "الأحياء"} />
+            </details>
+            <details className="group rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-1">
+              <summary className="flex cursor-pointer list-none items-center gap-2 py-3 text-sm font-bold [&::-webkit-details-marker]:hidden">
+                <Type size={16} className="text-[var(--accent)]" />
+                خط البرنامج والورقة
+                <span className="min-w-0 truncate text-xs font-normal text-[var(--dim)]">
+                  {fontChoice(fontId).label} — غيّره من هنا
+                </span>
+                <ChevronDown size={16} className="ms-auto shrink-0 transition-transform group-open:rotate-180" />
+              </summary>
+              <FontSettings fontId={fontId} onChange={onFont} />
             </details>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               <label className="text-xs font-bold text-[var(--dim)]">اسم المدرسة
@@ -3484,8 +3588,8 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
  * «تعديل هاي الورقة» يفتحها بالمحرر، والرجوع يرجع لنفس موضعها
  * هنا بتعديلها ظاهرًا بالصورة وبالملف.
  */
-function ChapterPreview({ name, plans, index, header, onIndex, onClose, onEditSheet, onHeader, onSheetChange }: {
-  name: string; plans: Plan[]; index: number; header: SheetHeader;
+function ChapterPreview({ name, plans, index, header, fontId, onIndex, onClose, onEditSheet, onHeader, onSheetChange }: {
+  name: string; plans: Plan[]; index: number; header: SheetHeader; fontId: FontId;
   onIndex: (i: number) => void; onClose: () => void; onEditSheet: (i: number) => void;
   onHeader: (h: SheetHeader) => void; onSheetChange: (i: number, plan: Plan) => void;
 }) {
@@ -3506,9 +3610,9 @@ function ChapterPreview({ name, plans, index, header, onIndex, onClose, onEditSh
         if (dead) return;
         // ورقة انعدّلت من المعاينة نفسها (أو مدرسة تغيرت بالترويسة)
         // مفتاحها تغيّر فلازم تنرسم من جديد؛ «موجودة» وحدها ما تكفي
-        if (renderedRef.current[i]?.key === planKey(plans[i]!, header)) continue;
+        if (renderedRef.current[i]?.key === planKey(plans[i]!, header, fontId)) continue;
         try {
-          const r = await renderPlanPages(plans[i]!, true, header);
+          const r = await renderPlanPages(plans[i]!, true, header, fontId);
           if (dead) { releaseRendered(r); return; }
           releaseRendered(renderedRef.current[i] ?? null);
           setRendered((v) => v.map((x, j) => (j === i ? r : x)));
@@ -3519,7 +3623,7 @@ function ChapterPreview({ name, plans, index, header, onIndex, onClose, onEditSh
     })();
     return () => { dead = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, plans, header]);
+  }, [index, plans, header, fontId]);
   useEffect(() => () => { renderedRef.current.forEach((r) => r && releaseRendered(r)); }, []);
 
   const plan = plans[index]!;
@@ -3534,7 +3638,7 @@ function ChapterPreview({ name, plans, index, header, onIndex, onClose, onEditSh
     const t0 = performance.now();
     setBusy(intent); setMsg("");
     try {
-      const { blob, pages, pageCounts } = await buildPdf(plans, header);
+      const { blob, pages, pageCounts } = await buildPdf(plans, header, fontId);
       const text = plans.map((pl, i) => `===== الخطة ${i + 1} من ${plans.length} =====\n${planToText(pl, header.school)}`).join("\n\n");
       setFile(await readyFile(blob,
         `خطة ${name} - ${pages} صفحات.pdf`.replace(/[\\/:*?"<>|]/g, " ").slice(0, 110),

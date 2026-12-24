@@ -24,6 +24,7 @@
  */
 import { ByteCache } from "./byteCache";
 import { CURRICULUM, METHODS, type PlanData } from "./data";
+import { DEFAULT_FONT_ID, fontChoice, waitForFont, type FontId } from "./fonts";
 import { pdfFromJpegs, type PdfPageImage } from "./pdfLite";
 
 export type SheetPlan = { grade: number; chapter: string; date: string; data: PlanData };
@@ -155,7 +156,9 @@ const GREEN = "#14532d";
 const GOLD = "#9a7414";
 const LINE = "#aebba9";
 const INK = "#17201a";
-const FONT = `"IBM Plex Sans Arabic", Tahoma, Arial, sans-serif`;
+/** جسم الورقة بخط raad المختار (v1.9.0، fonts.ts)، والترويسة
+ * الرسمية وحدها تبقى Amiri. الخط يدخل مفتاح الرسم فتبديله يعيد
+ * رسم الورقة والمعاينة وPDF وحده دون مساس بمحتوى أي خطة. */
 const AMIRI = `Amiri, "Traditional Arabic", serif`;
 
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -200,15 +203,21 @@ type Layout = {
   titleLineCount: number;
 };
 
-function layoutPlan(plan: SheetPlan, headerText: SheetHeader, pt: number, density: Density, measure: CanvasRenderingContext2D): Layout {
+function layoutPlan(plan: SheetPlan, headerText: SheetHeader, pt: number, density: Density, measure: CanvasRenderingContext2D, fontId: FontId): Layout {
   const d = plan.data;
   const s = PX;
+  const choice = fontChoice(fontId);
+  const FONT = choice.stack;
+  // خطوط النسخ (أميري/تقليدي/نوتو) سطرها أطول بطبيعتها؛ الارتفاع
+  // يزيد بمعاملها والقياس وحده يقرر الملاءمة أو الصفحتين، فما
+  // تتداخل الحروف ولا ينقصّ سطر بأي خط يختاره raad
+  const lineFactor = choice.lineFactor ?? 1;
   const contentX = density.marginX + 3;
   const contentW = PAGE.w - density.marginX * 2 - 6;
   const contentMm = PAGE.h - density.marginTop - density.marginBottom - 6;
-  const lineMm = pt * PT_MM * density.line;
+  const lineMm = pt * PT_MM * density.line * lineFactor;
   const headPt = pt + 0.7;
-  const headMm = headPt * PT_MM * Math.min(1.26, density.line);
+  const headMm = headPt * PT_MM * Math.min(1.26, density.line) * lineFactor;
   const setFont = (ctx: CanvasRenderingContext2D, size: number, weight: number, family = FONT) => {
     ctx.font = `${weight} ${(size * PT_MM * s).toFixed(1)}px ${family}`;
     ctx.direction = "rtl";
@@ -242,8 +251,9 @@ function layoutPlan(plan: SheetPlan, headerText: SheetHeader, pt: number, densit
     return {
       lines: wrap(clean, w, size, weight, undefined, family),
       size, weight, family, color,
-      // أميري صواعدها ونوازلها طويلة، فسطرها يحتاج ارتفاعًا حقيقيًا
-      lh: size * PT_MM * (family === AMIRI ? 1.38 : 1.3),
+      // أميري صواعدها ونوازلها طويلة، فسطرها يحتاج ارتفاعًا حقيقيًا،
+      // وسطر جسم الورقة بالترويسة يتبع معامل الخط المختار نفسه
+      lh: size * PT_MM * (family === AMIRI ? 1.38 : 1.3 * lineFactor),
     };
   };
   const blockH = (b: HeaderLine[]) => b.reduce((a, l) => a + l.lines.length * l.lh, 0);
@@ -298,7 +308,7 @@ function layoutPlan(plan: SheetPlan, headerText: SheetHeader, pt: number, densit
   const titleLines = d.title.trim()
     ? wrap(tidyPunctuation(d.title), contentW - titleLabelW - 4, pt + 1, 700) : [""];
   const chapterLabelW = textW("الفصل:", pt, 700) + 1.6;
-  const titleLineMm = (pt + 1) * PT_MM * Math.min(1.32, density.line);
+  const titleLineMm = (pt + 1) * PT_MM * Math.min(1.32, density.line) * lineFactor;
   const titleH = titleLines.length * titleLineMm + lineMm + 2.4;
   const headerRects: Record<string, Rect> = {
     school: { x: contentX, y: 0, w: leftW, h: headH },
@@ -506,10 +516,13 @@ function layoutPlan(plan: SheetPlan, headerText: SheetHeader, pt: number, densit
 
 /* ---------- الرسم على Canvas بمقاس A4 الحقيقي ---------- */
 
-function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, pageIndex: number): HTMLCanvasElement {
+function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, pageIndex: number, fontId: FontId): HTMLCanvasElement {
   const { pt, density } = layout;
   const d = plan.data;
   const s = PX;
+  const choice = fontChoice(fontId);
+  const FONT = choice.stack;
+  const lineFactor = choice.lineFactor ?? 1;
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(PAGE.w * s);
   canvas.height = Math.round(PAGE.h * s);
@@ -520,9 +533,9 @@ function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, page
   const contentX = density.marginX + 3;
   const contentW = PAGE.w - density.marginX * 2 - 6;
   const xRight = contentX + contentW;
-  const lineMm = pt * PT_MM * density.line;
+  const lineMm = pt * PT_MM * density.line * lineFactor;
   const headPt = pt + 0.7;
-  const headMm = headPt * PT_MM * Math.min(1.26, density.line);
+  const headMm = headPt * PT_MM * Math.min(1.26, density.line) * lineFactor;
   const setFont = (size: number, weight: number, family = FONT) => {
     ctx.font = `${weight} ${(size * PT_MM * s).toFixed(1)}px ${family}`;
     ctx.direction = "rtl";
@@ -598,7 +611,7 @@ function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, page
         ty += row.h;
       }
       box(contentX, ty, contentW, h.titleH);
-      const titleLineMm = (pt + 1) * PT_MM * Math.min(1.32, density.line);
+      const titleLineMm = (pt + 1) * PT_MM * Math.min(1.32, density.line) * lineFactor;
       text("عنوان الدرس:", xRight - 2, ty + 1.5, titleLineMm, pt, 700, GREEN);
       h.titleLines.forEach((l, i) =>
         text(l, xRight - 2 - h.titleLabelW, ty + 1.5 + i * titleLineMm, titleLineMm, pt + 1, 700));
@@ -804,8 +817,8 @@ export type RenderedPlan = {
   pt: number; overflowMm: number;
 };
 
-export const planKey = (plan: SheetPlan, header: SheetHeader = DEFAULT_HEADER) =>
-  JSON.stringify({ g: plan.grade, c: plan.chapter, d: plan.date, data: plan.data, h: header });
+export const planKey = (plan: SheetPlan, header: SheetHeader = DEFAULT_HEADER, fontId: FontId = DEFAULT_FONT_ID) =>
+  JSON.stringify({ g: plan.grade, c: plan.chapter, d: plan.date, data: plan.data, h: header, f: fontId });
 
 /**
  * ضغط صورة الصفحة. الدقة ما انمسّت (8 بكسل/مم = 203 نقطة بالبوصة،
@@ -830,24 +843,16 @@ const renderPending = new Map<string, Promise<RenderCore>>();
 const renderBytes = (key: string, core: RenderCore) =>
   key.length * 2 + core.pages.reduce((n, p) => n + p.jpeg.size + p.pdf.bytes.length, 0);
 
-let fontsWarmed: Promise<void> | null = null;
-function loadFonts(): Promise<void> {
-  if (!fontsWarmed) {
-    fontsWarmed = (async () => {
-      try {
-        await Promise.race([
-          Promise.all([
-            document.fonts?.load(`400 16px ${FONT}`, "الخلية العصبية"),
-            document.fonts?.load(`600 16px ${FONT}`, "الخلية العصبية"),
-            document.fonts?.load(`700 16px ${FONT}`, "الخلية العصبية"),
-            document.fonts?.load(`700 16px ${AMIRI}`, "جمهورية العراق"),
-          ]),
-          new Promise((r) => setTimeout(r, 1800)),
-        ]);
-      } catch { /* خط النظام البديل يكفي، والقياس يصير عليه نفسه */ }
-    })();
+/** انتظار الخط لكل اختيار وحده: تبديل الخط يعيد الانتظار لخطه
+ * الجديد قبل القياس، والرسم المتكرر بنفس الخط ما ينتظر من جديد. */
+const fontsWarmed = new Map<FontId, Promise<void>>();
+function loadFonts(fontId: FontId): Promise<void> {
+  let p = fontsWarmed.get(fontId);
+  if (!p) {
+    p = waitForFont(fontChoice(fontId));
+    fontsWarmed.set(fontId, p);
   }
-  return fontsWarmed;
+  return p;
 }
 
 /**
@@ -857,14 +862,14 @@ function loadFonts(): Promise<void> {
  * نفسها اللي تنعرض بالمعاينة وتدخل ملف PDF.
  */
 export async function renderPlanPages(
-  plan: SheetPlan, urls = true, header: SheetHeader = DEFAULT_HEADER,
+  plan: SheetPlan, urls = true, header: SheetHeader = DEFAULT_HEADER, fontId: FontId = DEFAULT_FONT_ID,
 ): Promise<RenderedPlan> {
-  const key = planKey(plan, header);
+  const key = planKey(plan, header, fontId);
   let core = renderCache.get(key);
   if (!core) {
     let pending = renderPending.get(key);
     if (!pending) {
-      pending = renderPlanCold(plan, header, key)
+      pending = renderPlanCold(plan, header, key, fontId)
         .then((fresh) => {
           renderPending.delete(key);
           renderCache.set(key, fresh, renderBytes(key, fresh));
@@ -948,8 +953,8 @@ async function encodeIndexed(canvas: HTMLCanvasElement): Promise<PdfPageImage | 
   return { kind: "indexed", bytes, width: w, height: h, paletteHex: PALETTE_HEX };
 }
 
-async function renderPlanCold(plan: SheetPlan, header: SheetHeader, key: string) {
-  await loadFonts();
+async function renderPlanCold(plan: SheetPlan, header: SheetHeader, key: string, fontId: FontId) {
+  await loadFonts(fontId);
   const measure = document.createElement("canvas").getContext("2d");
   if (!measure) throw new Error("تعذر تجهيز الورقة على هذا الجهاز");
   const attempts: { pt: number; density: Density }[] = STAGES.map((density) => ({ pt: BASE_PT, density }));
@@ -963,19 +968,19 @@ async function renderPlanCold(plan: SheetPlan, header: SheetHeader, key: string)
   let layout: Layout | null = null;
   let overflowMm = 0;
   for (const a of attempts) {
-    const candidate = layoutPlan(plan, header, a.pt, a.density, measure);
+    const candidate = layoutPlan(plan, header, a.pt, a.density, measure, fontId);
     overflowMm = candidate.onePageMm - candidate.contentMm;
     if (overflowMm <= 0) { layout = candidate; break; }
   }
   if (!layout) {
     // أطول من ورقة بأصغر خط مقروء: صفحات نظيفة بخط مريح بدل ضغط غير مقروء
-    layout = layoutPlan(plan, header, 11, STAGES[2]!, measure);
+    layout = layoutPlan(plan, header, 11, STAGES[2]!, measure, fontId);
   } else {
     overflowMm = 0;
   }
   const pages: Omit<RenderedPage, "url" | "canvas">[] = [];
   for (let i = 0; i < layout.pages.length; i++) {
-    const canvas = drawPage(plan, header, layout, i);
+    const canvas = drawPage(plan, header, layout, i, fontId);
     const jpeg = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", JPEG_QUALITY));
     if (!jpeg) throw new Error(`الصفحة ${i + 1} ما طلّعت صورة`);
     const pdf = await encodeIndexed(canvas).catch(() => null)

@@ -256,6 +256,18 @@ final class AppStore: ObservableObject {
                 forMainFrameOnly: true
             )
         )
+        // Font provider for sijilli and the generator: defines
+        // __raadRequestFont/__raadFontCss over the shared fonts.css
+        // this shell serves (see FontProviderScript below). Main
+        // frame only, like the bridge; print subframes receive the
+        // cached @font-face CSS as a string from their program.
+        controller.addUserScript(
+            WKUserScript(
+                source: FontProviderScript.source,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+        )
         controller.addUserScript(
             WKUserScript(
                 source: BridgeScript.subframePrint,
@@ -1829,6 +1841,211 @@ final class ProgramResourceCache {
     }
 }
 
+/// The font-provider half of the shared fonts.css contract:
+/// LocalSchemeHandler serves the stylesheet, this script defines
+/// __raadRequestFont/__raadFontCss for the programs that ask
+/// (sijilli, generator) so their open fonts load for the UI and
+/// their print/PDF/export documents instead of falling back to
+/// Tahoma. Injected at document start in the main frame only.
+private enum FontProviderScript {
+    static let source = #"""
+        (function () {
+          "use strict";
+          // Font provider for the programs (sijilli and the generator ask for
+          // it; the lesson plan loads ./fonts.css itself). The shell owns the
+          // shared fonts.css (raadteacher://local/fonts.css, 34 faces for the
+          // seven open families); this script is the missing half of that
+          // contract:
+          //   __raadRequestFont(id) -> Promise<boolean>: loads ./fonts.css,
+          //     waits for the chosen family, and caches its @font-face CSS
+          //     with the woff2 files inlined as data URIs (falling back to
+          //     the remote Google Fonts URLs if a fetch fails), publishes it
+          //     in #raad-fonts, and fires "raad-font-loaded" so a sheet
+          //     prebuilt with the Tahoma fallback is rebuilt.
+          //   __raadFontCss() -> string: that cached CSS for the last
+          //     requested family, for print/PDF/export documents that cannot
+          //     resolve ./fonts.css themselves. "" until a request succeeds.
+          // Offline the woff2 files cannot arrive (they live on Google
+          // Fonts), so everything degrades to the Tahoma/Arial fallback in
+          // each program's font stack and no request ever hangs: every wait
+          // below has a timeout and failures resolve false for a later retry.
+          if (window.__raadFontProviderInstalled) return;
+          if (typeof window.__raadRequestFont === "function" &&
+              typeof window.__raadFontCss === "function") return;
+          window.__raadFontProviderInstalled = true;
+
+          var FAMILIES = {
+            cairo: "Cairo",
+            tajawal: "Tajawal",
+            rubik: "Rubik",
+            almarai: "Almarai",
+            ibmplex: "IBM Plex Sans Arabic",
+            amiri: "Amiri",
+            noto: "Noto Naskh Arabic"
+          };
+          var cssById = {};
+          var pendingById = {};
+          var lastId = "";
+          var sheetPromise = null;
+
+          function withTimeout(promise, ms, fallback) {
+            return Promise.race([
+              promise,
+              new Promise(function (resolve) {
+                setTimeout(function () { resolve(fallback); }, ms);
+              })
+            ]);
+          }
+
+          function ensureStylesheet() {
+            if (sheetPromise) return sheetPromise;
+            sheetPromise = new Promise(function (resolve) {
+              var existing = document.querySelector(
+                'link[rel="stylesheet"][href$="fonts.css"]');
+              if (existing) {
+                if (existing.sheet) { resolve(true); return; }
+                var done = false;
+                var finish = function (ok) {
+                  if (!done) { done = true; resolve(ok); }
+                };
+                existing.addEventListener("load", function () { finish(true); });
+                existing.addEventListener("error", function () { finish(false); });
+                setTimeout(function () { finish(!!existing.sheet); }, 4000);
+                return;
+              }
+              var link = document.createElement("link");
+              link.id = "raad-fonts-css";
+              link.rel = "stylesheet";
+              link.href = "./fonts.css";
+              link.onload = function () { resolve(true); };
+              link.onerror = function () { resolve(false); };
+              (document.head || document.documentElement).appendChild(link);
+              setTimeout(function () { resolve(!!link.sheet); }, 4000);
+            }).then(function (ok) {
+              if (!ok) sheetPromise = null;
+              return ok;
+            });
+            return sheetPromise;
+          }
+
+          function familyRules(family) {
+            var rules = [];
+            var seen = {};
+            try {
+              for (var i = 0; i < document.styleSheets.length; i++) {
+                var sheet = document.styleSheets[i];
+                if (!sheet.href || sheet.href.indexOf("fonts.css") === -1) continue;
+                var list = null;
+                try { list = sheet.cssRules; } catch (e) { continue; }
+                if (!list) continue;
+                for (var j = 0; j < list.length; j++) {
+                  var rule = list[j];
+                  if (rule.type !== 5) continue; // CSSRule.FONT_FACE_RULE
+                  var name = (rule.style.getPropertyValue("font-family") || "")
+                    .replace(/["']/g, "").trim();
+                  if (name !== family || seen[rule.cssText]) continue;
+                  seen[rule.cssText] = true;
+                  rules.push(rule);
+                }
+              }
+            } catch (e) { /* no readable sheet: caller falls back */ }
+            return rules;
+          }
+
+          function buildCss(family) {
+            var rules = familyRules(family);
+            if (!rules.length) return Promise.resolve("");
+            return Promise.all(rules.map(function (rule) {
+              var text = rule.cssText;
+              var src = rule.style.getPropertyValue("src") || "";
+              var match = src.match(/url\(["']?([^"')]+)["']?\)/);
+              var url = match ? match[1] : "";
+              if (!url || url.indexOf("data:") === 0) return Promise.resolve(text);
+              return fetch(url).then(function (response) {
+                if (!response.ok) throw new Error("font fetch failed");
+                return response.blob();
+              }).then(function (blob) {
+                return new Promise(function (resolve, reject) {
+                  var reader = new FileReader();
+                  reader.onload = function () { resolve(String(reader.result)); };
+                  reader.onerror = reject;
+                  reader.readAsDataURL(blob);
+                });
+              }).then(function (dataUri) {
+                if (dataUri.indexOf("data:font/woff2") !== 0) {
+                  dataUri = dataUri.replace(/^data:[^;,]*/, "data:font/woff2");
+                }
+                return text.replace(url, dataUri);
+              }).catch(function () {
+                return text; // remote URL: print/export still works online
+              });
+            })).then(function (parts) { return parts.join("\n"); });
+          }
+
+          function publishCss() {
+            var css = (lastId && cssById[lastId]) || "";
+            if (!css) return;
+            var el = document.getElementById("raad-fonts");
+            if (!el) {
+              el = document.createElement("style");
+              el.id = "raad-fonts";
+              (document.head || document.documentElement).appendChild(el);
+            }
+            if (el.textContent !== css) el.textContent = css;
+          }
+
+          window.__raadRequestFont = function (id) {
+            id = String(id || "");
+            var family = FAMILIES[id];
+            if (!family) return Promise.resolve(false);
+            lastId = id;
+            if (cssById[id]) {
+              publishCss();
+              return Promise.resolve(true);
+            }
+            if (pendingById[id]) return pendingById[id];
+            var job = ensureStylesheet().then(function () {
+              var loads = [];
+              if (document.fonts && document.fonts.load) {
+                loads = [400, 500, 600, 700, 800].map(function (weight) {
+                  return document.fonts
+                    .load(weight + ' 16px "' + family + '"', "الخلية العصبية")
+                    .catch(function () { return []; });
+                });
+              }
+              return withTimeout(Promise.all(loads), 4000, []).then(function (results) {
+                var loaded = results.some(function (faces) {
+                  return faces && faces.length;
+                });
+                return withTimeout(buildCss(family), 6000, "").then(function (css) {
+                  if (css) cssById[id] = css;
+                  return !!css || loaded;
+                });
+              });
+            }).then(function (ok) {
+              delete pendingById[id];
+              if (ok && id === lastId) publishCss();
+              try {
+                window.dispatchEvent(new CustomEvent("raad-font-loaded", {
+                  detail: { id: id, ok: ok }
+                }));
+              } catch (e) { /* older WebKit: the promise still answers */ }
+              return ok;
+            }).catch(function () {
+              delete pendingById[id];
+              return false;
+            });
+            pendingById[id] = job;
+            return job;
+          };
+
+          window.__raadFontCss = function () {
+            return (lastId && cssById[lastId]) || "";
+          };
+        })();
+        """#
+}
+
 final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
     /// WebKit can cancel a load while its bytes are still being read.
     /// Sending didReceive/didFinish to a cancelled task raises, so the
@@ -1843,6 +2060,19 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         let name = url.deletingPathExtension().lastPathComponent
+        // Shared fonts.css (34 faces, 7 open families) for all three
+        // programs: raadteacher://local/fonts.css, text/css. Small
+        // enough to read synchronously; the woff2 files themselves
+        // load from Google Fonts on first use.
+        if name == "fonts", url.pathExtension == "css" {
+            if let fileURL = Bundle.main.url(forResource: "fonts", withExtension: "css"),
+               let data = try? Data(contentsOf: fileURL) {
+                deliver(data, url: url, to: urlSchemeTask, mimeType: "text/css")
+            } else {
+                respondNotFound(url: url, to: urlSchemeTask)
+            }
+            return
+        }
         guard ProgramResourceCache.allowedNames.contains(name) else {
             respondNotFound(url: url, to: urlSchemeTask)
             return
@@ -1871,10 +2101,10 @@ final class LocalSchemeHandler: NSObject, WKURLSchemeHandler {
         }
     }
 
-    private func deliver(_ data: Data, url: URL, to task: WKURLSchemeTask) {
+    private func deliver(_ data: Data, url: URL, to task: WKURLSchemeTask, mimeType: String = "text/html") {
         let response = URLResponse(
             url: url,
-            mimeType: "text/html",
+            mimeType: mimeType,
             expectedContentLength: data.count,
             textEncodingName: "utf-8"
         )
