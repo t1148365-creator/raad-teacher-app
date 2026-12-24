@@ -123,9 +123,9 @@ def verify_programs(decoded: dict[str, str]) -> None:
     )
 
     check(
-        "lesson-plan 1.9.0 offline, fonts, annual backup & bridge markers",
+        "lesson-plan 1.10.0 offline, fonts, annual backup & bridge markers",
         "الخطة اليومية والسنوية" in lp
-        and "v1.9.0" in lp
+        and "v1.10.0" in lp
         and "openExamScope" in lp
         and "annualFiles" in lp
         and "footerNote" in lp
