@@ -125,9 +125,12 @@ def verify_programs(decoded: dict[str, str]) -> None:
     )
 
     check(
-        "lesson-plan 1.10.0 offline, fonts, annual backup & bridge markers",
+        "lesson-plan 1.11.0 offline, topic-relevant eval, hidden tags, fonts, annual backup & bridge markers",
         "الخطة اليومية والسنوية" in lp
-        and "v1.10.0" in lp
+        and "v1.11.0" in lp
+        and "v1.10.0" not in lp
+        and "ملمة بموضوع الدرس نفسه" in lp
+        and "بلا وسوم سنة ودور" in lp
         and "openExamScope" in lp
         and "annualFiles" in lp
         and "footerNote" in lp
