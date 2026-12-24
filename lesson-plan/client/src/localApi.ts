@@ -180,9 +180,33 @@ function advancePointer(
 
 /* ---------- مفتاح Gemini المحلي (لا يدخل أي نسخة احتياطية) ---------- */
 
-// قاطع دائرة: أول فشل حاسم يوقف Gemini لبقية الجلسة ويسقط كل
-// قسم بعده فورًا للبديل المحلي بلا شبكة. يُصفَّر عند تغيير المفتاح.
+// قاطع دائرة بدرجتين:
+//  • حاسم (400/401/403/404): المفتاح أو النموذج أو شكل الطلب مرفوض،
+//    فإعادة المحاولة ما تنفع — يبقى مقفولًا لبقية الجلسة.
+//  • مؤقت (429/مهلة): تعثّر زمني، فتُهدّأ الطلبات مدة قصيرة وترجع
+//    وحدها بدل ما تخسّر raad خدمة الكتابة لبقية الجلسة.
+// عند تراكم GEMINI_SOFT_LIMIT تعثّرات مؤقتة يصير حاسمًا، حتى لا
+// يتحوّل كل قسم إلى انتظار 12 ثانية. كل الحالة تُصفَّر بتغيير المفتاح.
 let geminiCircuitOpen = false;
+let geminiCooldownUntil = 0;
+let geminiSoftFails = 0;
+const GEMINI_SOFT_LIMIT = 3;
+const GEMINI_429_COOLDOWN_MS = 60_000;
+const GEMINI_TIMEOUT_COOLDOWN_MS = 20_000;
+
+// عدّ الموجات لا الطلبات: التوليد متوازٍ حتى 6 طلبات، فموجة 429/مهلة
+// واحدة تصلنا 6 مرات دفعة واحدة. أول فشل بالموجة يفتح التهدئة ويُحسب
+// مرة واحدة، وبقية فشل الموجة نفسها (التهدئة فعّالة أصلًا) لا يزيد
+// العدّاد، وإلا تجاوزنا حدّ 3 فورًا وقفلنا الجلسة — وهو ما صُممت
+// التهدئة لتفاديه. التهدئة تُمدَّد للأطول دائمًا.
+function noteGeminiSoftFail(cooldownMs: number): void {
+  const now = Date.now();
+  const waveAlreadyCounted = geminiCooldownUntil > now;
+  geminiCooldownUntil = Math.max(geminiCooldownUntil, now + cooldownMs);
+  if (waveAlreadyCounted) return;
+  geminiSoftFails += 1;
+  if (geminiSoftFails >= GEMINI_SOFT_LIMIT) geminiCircuitOpen = true;
+}
 
 export function getGeminiApiKey(): string {
   return (lsGet(GEMINI_KEY_STORAGE) ?? "").trim();
@@ -190,6 +214,8 @@ export function getGeminiApiKey(): string {
 
 export function setGeminiApiKey(key: string): void {
   geminiCircuitOpen = false;
+  geminiCooldownUntil = 0;
+  geminiSoftFails = 0;
   const trimmed = key.trim();
   if (!trimmed) {
     lsRemove(GEMINI_KEY_STORAGE);
@@ -579,6 +605,9 @@ async function callGeminiText(
   if (geminiCircuitOpen) {
     throw new Error("Gemini متوقف هالجلسة بعد فشل سابق — البديل المحلي");
   }
+  if (geminiCooldownUntil > Date.now()) {
+    throw new Error("Gemini مهدّأ مؤقتًا بعد تعثّر — البديل المحلي");
+  }
   let lastError: Error = new Error("تعثّر الاتصال بخدمة Gemini");
   for (let attempt = 1; attempt <= GEMINI_ATTEMPTS; attempt++) {
     const controller = new AbortController();
@@ -598,7 +627,16 @@ async function callGeminiText(
         }),
       });
       if (!res.ok) {
-        if ([400, 401, 403, 404, 429].includes(res.status)) geminiCircuitOpen = true;
+        if ([400, 401, 403, 404].includes(res.status)) {
+          geminiCircuitOpen = true;
+        } else if (res.status === 429) {
+          // مزدحم مؤقتًا: تهدئة بدل قفل الجلسة، واحترام retry-after إن وصل
+          const retryAfter = Number(res.headers.get("retry-after") ?? 0);
+          noteGeminiSoftFail(Math.max(
+            GEMINI_429_COOLDOWN_MS,
+            Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1_000 : 0,
+          ));
+        }
         // مفتاح مرفوض ما يتصلّح بإعادة المحاولة؛ نرجع فورًا للبديل المحلي
         if (res.status === 401 || res.status === 403) {
           throw new Error("مفتاح Gemini غير صالح أو مرفوض");
@@ -612,9 +650,15 @@ async function callGeminiText(
       };
       const text = data.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("").trim() ?? "";
       if (!text) throw new Error("رد خدمة الكتابة وصل فارغًا");
+      // نجح الطلب: المفتاح والدائرة سليمان، فما يبقى أثر تعثّر قديم
+      geminiCooldownUntil = 0;
+      geminiSoftFails = 0;
       return text;
     } catch (e) {
-      if (e instanceof Error && e.name === "AbortError") geminiCircuitOpen = true;
+      if (e instanceof Error && e.name === "AbortError") {
+        // مهلة مو مفتاح مرفوض: تهدئة قصيرة، وتصير حاسمة إذا تكرّرت
+        noteGeminiSoftFail(GEMINI_TIMEOUT_COOLDOWN_MS);
+      }
       lastError = e instanceof Error && e.name === "AbortError"
         ? new Error("خدمة الكتابة ما ردّت ضمن 12 ثانية")
         : e instanceof Error ? e : new Error(String(e));
