@@ -25,6 +25,7 @@
 import { ByteCache } from "./byteCache";
 import { CURRICULUM, METHODS, type PlanData } from "./data";
 import { DEFAULT_FONT_ID, DEFAULT_FONT_SIZE, FONT_CHOICES, clampFontSize, fontChoice, waitForFont, type FontChoice, type FontId } from "./fonts";
+import { stripEvalTags } from "./ministerialEval";
 import { pdfFromJpegs, type PdfPageImage } from "./pdfLite";
 
 export type SheetPlan = { grade: number; chapter: string; date: string; data: PlanData };
@@ -441,7 +442,7 @@ function layoutPlan(plan: SheetPlan, headerText: SheetHeader, pt: number, densit
     { seg: methodsSeg },
     { key: "intro", title: "المقدمة:", lines: paraLines(d.intro) },
     { key: "presentation", title: "تنفيذ الدرس (العرض):", lines: paraLines(d.presentation, { subheads: true }) },
-    { key: "evaluation", title: "التقويم:", lines: paraLines(d.evaluation) },
+    { key: "evaluation", title: "التقويم:", lines: paraLines(stripEvalTags(d.evaluation)) },
     { key: "homework", title: "الواجب البيتي:", lines: paraLines(d.homework) },
     // أقسام أضافها raad بنفسه لصفحة الخطة (v1.10.0): تنرسم مثل
     // بقية الأقسام بعنوانها ونصها، والفارغ منها ما يطلع بالورقة
@@ -815,7 +816,7 @@ function inspect(plan: SheetPlan, layout: Layout, overflowMm: number, headerText
 
   const bodies: Record<string, string> = {
     specialGoal: d.specialGoal, aids: d.aids, intro: d.intro,
-    presentation: d.presentation, evaluation: d.evaluation, homework: d.homework,
+    presentation: d.presentation, evaluation: stripEvalTags(d.evaluation), homework: d.homework,
   };
   for (const [k, v] of Object.entries(bodies)) {
     if (!v.trim()) add(`missing-${k}`, "error", `${SECTION_NAMES[k]} مفقود`, "هذا القسم فارغ بالورقة. اضغط المشكلة واكتبه هنا، أو خلّيه فارغ بقصدك.", k, k, true);

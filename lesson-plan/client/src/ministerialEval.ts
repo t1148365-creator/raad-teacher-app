@@ -12,8 +12,9 @@
  * ومواضيعه المطابقة محسوبة من نص السؤال وحلّه بالبنك.
  *
  * القاعدة: التقويم ما ينكتب بالذكاء ولا بقالب محلي بعد اليوم.
- * المطابق لمواضيع الدرس أولًا، وإن نقص عن خمسة يُكمل من نفس
- * الفصل موسومًا وزاريًا بسنتِه، ولا يُخترع سؤال أبدًا.
+ * الملمّ بموضوع الدرس نفسه ومفاهيمه الفرعية أولًا (v1.11.0)،
+ * وإن نقص عن خمسة يُكمل بالأقرب جزئي الصلة فقط، ولا يُملأ
+ * بأسئلة فصل بعيدة ولا يُخترع سؤال أبدًا.
  */
 export type EvalQuestion = { q: string; tag: string; topics: string[] };
 
@@ -2066,62 +2067,513 @@ export const MINISTERIAL_EVAL_TOTAL = Object.values(MINISTERIAL_EVAL)
 export const evalPool = (grade: number, chapter: string): EvalQuestion[] =>
   MINISTERIAL_EVAL[`${grade}|${chapter}`] ?? [];
 
-/** الأسئلة الوزارية المطابقة لمواضيع الدرس المختارة نفسها */
+/**
+ * مفاهيم كل موضوع ومفاهيمه الفرعية (v1.11.0، بلاغ raad بلقطة
+ * 2026-12-25: «التقويم يعرض اسئلة غير ملمه بالموضوع»).
+ *
+ * علّة v1.10.0 مزدوجة: وسم المواضيع المحسوب من حلول البنك مضلِّل
+ * (مميزات الألياف النباتية موسومة «مرستيمية» وهي سكلرنكيمية من
+ * النسيج الأساس، والكولنكيمي بلا وسم، والكامبيوم موسوم وعائيًا
+ * وهو مرستيم جانبي)، والاختيار كان يأخذ أول خمسة بترتيب البنك
+ * بلا صلة ولا تنويع، فطلعت أسئلة ألياف وعظم وهيبارين وأقراص
+ * بينية لدرس المرستيمية والنسيج الأساس.
+ *
+ * هسه الصلة تنحسب من نص السؤال نفسه بمفاهيم موضوع الدرس
+ * الفرعية هنا، والوسم القديم وزن صغير لكسر التعادل فقط ولا
+ * يتجاوز المفاهيم أبدًا. سؤال مواضيع أخرى من الفصل نفسه
+ * (بشرة، وعائي، ظهاري، ضام، عضلي، عصبي...) ينخصم أو يُستبعد،
+ * إلا مقارنة مباشرة أحد طرفيها موضوع الدرس. والسؤال متعدد
+ * الأجزاء اللي أغلب أجزائه خارج الموضوع (وظيفة: أقراص بينية؛
+ * نسيج أساس؛ هيبارين) يتأخر لأنه جزئي لا ملمّ.
+ */
+type Concept = string | [string, number];
+const TOPIC_CONCEPTS: Record<string, Record<string, Concept[]>> = {
+  "3|الجهاز العصبي": {
+    "مكونات الجهاز العصبي (الخلية العصبية)": ["خليه عصبيه", "تشجرات", "محور", "جسم الخليه", "ايعاز عصبي", "عصب حركي", "عصب حسي", "مايلين", "عقد رانفيه"],
+    "أقسام الجهاز العصبي": ["اقسام الجهاز العصبي", "اعصاب قحفيه", "اعصاب شوكيه", "جهاز عصبي مركزي", "جهاز عصبي محيطي"],
+    "الجهاز العصبي المركزي": ["دماغ", "مخيخ", "حبل شوكي", "جذع الدماغ", "مراكز الحواس", "نخاع مستطيل", "مهاد", "جهاز عصبي مركزي"],
+    "الجهاز العصبي المحيطي": ["اعصاب قحفيه", "اعصاب شوكيه", "عصب حركي", "عصب حسي", "جهاز عصبي محيطي"],
+    "الجهاز العصبي الذاتي": ["جهاز عصبي ذاتي", "سمبثاوي", "باراسمبثاوي"],
+    "فسلجة الجهاز العصبي": ["ايعاز", "سيال عصبي", "استقطاب", "مشبك", "ناقل عصبي", "جهد الفعل"],
+    "بعض أمراض الجهاز العصبي": ["صرع", "شلل", "التهاب السحايا", "باركنسون", "زهايمر", "امراض الجهاز العصبي"],
+  },
+  "3|الجهاز الهيكلي (العظمي)": {
+    "تركيب العظم": ["تركيب العظم", "مقطع عرضي في العظم", "صفائح عظميه", "سمحاق", "نخاع العظم", "خلايا عظميه", "مرونه العظم", "غضاريف"],
+    "أجزاء العظم": ["اجزاء العظم", "جسم العظم", "سمحاق", "نخاع", "غضروف"],
+    "أقسام الجهاز الهيكلي (العظمي)": ["هيكل محوري", "هيكل طرفي", "اقسام الجهاز الهيكلي"],
+    "الهيكل المحوري": ["جمجمه", "عظم القص", "اضلاع", "عمود فقري", "فقرات", "ثقب اعظم", "قفص صدري", "اسنان"],
+    "العمود الفقري": ["فقره", "فقرات", "وسائد غضروفيه", "اقراص غضروفيه", "منطقه عجزيه", "منطقه عنقيه", "منطقه قطنيه", "منطقه صدريه"],
+    "الهيكل الطرفي": ["ترقوه", "لوح الكتف", "عظم العضد", "عظم الفخذ", "حزام الحوض", "اصابع القدم", "اخمص القدم", "عظام اليد", "عظام القدم"],
+    "الأجزاء الساندة للجهاز الهيكلي": ["اوتار", "اربطه", "غضاريف", "مفاصل"],
+    "مزايا الجهاز الهيكلي للإنسان": ["مزايا الجهاز الهيكلي", "قامه منتصبه", "افراج قدميه", "توازن الجسم"],
+    "بعض أمراض الجهاز الهيكلي": ["كساح", "كسور", "التئام الكسور", "هشاشه العظام"],
+  },
+  "3|الجهاز العضلي": {
+    "أنواع العضلات في جسم الإنسان": ["عضلات ملساء", "عضلات هيكليه", "عضله قلبيه", "عضلات قلبيه", "عضله داليه", "تدير الوجه", "عضلات اراديه", "عضلات لااراديه"],
+    "كيف تعمل العضلات؟": ["انقباض", "انبساط", "الياف عضليه", "اكتين", "مايوسين"],
+    "بعض أمراض الجهاز العضلي": ["اعياء عضلي", "شد عضلي", "ضمور العضلات", "تشنج"],
+  },
+  "3|الجهاز الهضمي": {
+    "تركيب الجهاز الهضمي": ["مريء", "معده", "امعاء دقيقه", "امعاء غليظه", "لقمه", "كيموس", "زغابه", "لفائفي", "لسان", "بلعوم", "فتحه فواديه", "عضله عاصره"],
+    "الغدد الملحقة بالجهاز الهضمي": ["كبد", "بنكرياس", "غدد لعابيه", "كيس الصفراء", "ماده صفراء", "عصاره صفراويه"],
+    "كيف يحدث الهضم؟": ["هضم", "انزيم", "هيدروكلوريك", "تمثيل غذائي", "امتصاص", "كيموس"],
+    "مكونات الغذاء": ["فيتامين", "بروتين", "كاربوهيدرات", "دهون", "املاح معدنيه", "غذاء متوازن"],
+    "بعض أمراض الجهاز الهضمي": ["تيفوئيد", "كوليرا", "قرحه", "زائده دوديه"],
+  },
+  "3|جهاز الدوران": {
+    "مكونات جهاز الدوران": ["قلب", "اورده", "شرايين", "اوعيه دمويه", "بلازما", "كريات الدم", "خلايا الدم البيضاء", "جهاز الدوران", "شريان ابهر"],
+    "فصائل الدم": ["فصائل الدم", "فصيله الدم", "واهب عام", "مستلم عام", "عامل ريسي", "سطح كريات الدم"],
+    "تخثر الدم": ["تخثر", "هيبارين", "صفائح دمويه", "فيبرين"],
+    "الجهاز اللمفاوي": ["لمف", "عقد لمفاويه", "قناه لمفاويه", "طحال"],
+    "بعض أمراض جهاز الدوران": ["فقر الدم", "فحص طبي قبل الزواج", "تصلب الشرايين", "ضغط الدم"],
+  },
+  "3|جهاز التنفس": {
+    "تركيب الجهاز التنفسي": ["حنجره", "قصبه هوائيه", "حويصلات هوائيه", "حبال صوتيه", "لسان المزمار", "غشاء الجنب", "رئه", "جدار الانف"],
+    "آلية التنفس": ["شهيق", "زفير", "اليه التنفس", "حاجز عضلي", "فراغ الجنب", "سائل حيوي"],
+    "التنفس الخارجي والتنفس الداخلي": ["تنفس خارجي", "تنفس داخلي"],
+    "بعض أمراض الجهاز التنفسي": ["نزله شعبيه", "ذات الجنب", "ربو", "التهاب الرئه"],
+  },
+  "3|الجهاز البولي والإخراج": {
+    "تركيب الجهاز البولي": ["كليه", "حالب", "مثانه", "احليل", "جهاز بولي"],
+    "أنواع الإخراج": ["اخراج", "انواع الاخراج"],
+    "الجلد وملحقاته": ["جلد", "ادمه", "غدد دهنيه", "غدد عرقيه", "ميلانين", "اظافر", "شعر"],
+    "صحة الجلد": ["صحه الجلد", "محافظه على الجلد", "وشم", "حب الشباب", "عادات صحيه"],
+    "بعض أمراض الجهاز البولي": ["حصى الكليه", "بول زلالي", "تبول دموي", "فشل كلوي"],
+  },
+  "3|الجهاز التناسلي": {
+    "الجهاز التناسلي الذكري": ["خصيه", "كيس الصفن", "حويصلتان منويتان", "حويصلتين منويتين", "نطفه", "نطف", "بربخ", "خلايا تناسليه ذكريه"],
+    "الجهاز التناسلي الأنثوي": ["مبيض", "قناتا البيض", "قناتي فالوب", "رحم", "بويضات", "جهاز تناسلي انثوي"],
+    "البلوغ": ["بلوغ", "مراهقه", "حيض", "احتلام", "صفات جنسيه ثانويه"],
+    "الصفات الجنسية الثانوية": ["صفات جنسيه ثانويه"],
+    "الإخصاب والحمل والعقم": ["اخصاب", "حمل", "عقم", "اطفال الانابيب", "اطفال خدج", "ولاده قيصريه", "رضاعه طبيعيه", "جنين", "حبل سري", "جدار الرحم"],
+    "أهم أمراض الجهاز التناسلي": ["امراض الجهاز التناسلي", "سيلان", "زهري"],
+  },
+  "3|أعضاء الحس": {
+    "حاسة اللمس": ["لمس", "خلايا حسيه في الجلد", "مستقبلات لمسيه"],
+    "حاسة التذوق": ["تذوق", "براعم تذوقيه", "لسان"],
+    "حاسة الشم": ["شم", "جيوب انفيه", "عطاس"],
+    "حاسة البصر": ["عين", "ابصار", "بؤبؤ", "صلبه", "قرنيه", "شبكيه", "حول", "غده دمعيه", "غدد دمعيه", "سوائل العين", "ردهه", "عدسه", "قزحيه"],
+    "حاسة السمع": ["اذن", "صيوان", "قناه اوستاكي", "غشاء الطبله", "قنوات هلاليه", "دوار", "قوقعه"],
+  },
+  "3|الإفراز": {
+    "تصنيف الغدد": ["تصنيف الغدد", "غدد صماء", "غدد قنويه", ["افراز", 1.2]],
+    "الغدد ذات الإفراز الخارجي": ["افراز خارجي", "غدد عرقيه", "غدد لعابيه", "غدد دهنيه", "غدد دمعيه"],
+    "الغدد ذات الإفراز الداخلي": ["افراز داخلي", "هرمون", "ثايروكسين", "غده درقيه", "كظريه", "نخاميه", "قزم"],
+    "الغدد المختلطة": ["غدد مختلطه", "بنكرياس", "انسولين", "بول سكري"],
+  },
+  "3|المناعة والأمراض": {
+    "المناعة وأنواعها": ["مناعه ايجابيه", "مناعه سلبيه", "مناعه", "اجسام مضاده"],
+    "المصول واللقاحات": ["مصل", "لقاح", "bcg", "شلل الاطفال", "حصبه"],
+    "مفهوم علم الأمراض": ["علم الامراض", "مسبب مرضي"],
+    "تصنيف الأمراض": ["امراض معديه", "تصنيف الامراض", "سعال ديكي", "ايدز"],
+    "التدخين ومضاره": ["تدخين", "سرطان الرئه"],
+    "الرياضة والصحة": ["رياضه"],
+    "الكحول والمخدرات والصحة": ["كحول", "مخدرات", "سرطان الرئه"],
+    "التلوث والأمراض": ["تلوث"],
+  },
+  "6|الخلية": {
+    "نظرية الخلية": ["نظريه الخليه", "شلايدن", "شوان", "فيرشو"],
+    "الخلية بدائية النواة": ["بدائيه النواه", "بكتيريا", "منطقه نوويه", "مجس"],
+    "جدار الخلية والغشاء البلازمي": ["جدار الخليه", "غشاء بلازمي", "نفوذيه", "تناضح", "بلزمه", "اغشيه تبعا لنفوذيتها"],
+    "السايتوبلازم وعضياته": ["سايتوبلازم", "مايتوكوندريا", "جهاز كولجي", "رايبوسومات", "بلاستيدات", "ثايلوكويد", "جسيم مركزي", "خيوط دقيقه", "نبيبات دقيقه", "شبكه اندوبلازميه", "تحلل ذاتي"],
+    "النواة": ["نواه", "نويه", "كروموسومات", "غلاف نووي", "كروماتين"],
+    "الأنشطة الخلوية": ["بلعمه", "شرب خلوي", "نقل فعال", "انتشار", "نفوذيه"],
+    "الأيض الخلوي والتنفس": ["ايض خلوي", "تنفس خلوي", "تخمر كحولي", "تخمر لبني", "اكسده", "تحلل ذاتي"],
+    "انقسام الخلية": ["انقسام خيطي", "طور تمهيدي", "صفيحه خلويه", "نجم", "انقسام سايتوبلازمي", "كروموسومات بنويه", "قطبي الخليه"],
+    "الانقسام الاختزالي": ["انقسام اختزالي", "تعابر", "اختزالي"],
+  },
+  "6|الأنسجة": {
+    "الأنسجة النباتية المرستيمية": ["مرستيم", ["انسجه نباتيه", 1.2], "كامبيوم", "قمه ناميه"],
+    "النسيج الأساس": ["نسيج اساس", "برنكيم", "كولنكيم", "سكلرنكيم", "سكرنكيم", "الياف نباتيه", "خلايا حجريه"],
+    "نسيج البشرة": ["بشره", "ثغور", "خلايا حارسه", "كيوتكل", "شعيرات جذريه"],
+    "النسيج الوعائي": ["نسيج وعائي", "خشب", "لحاء", "قصيبات", "خلايا مرافقه", "انابيب غرباليه"],
+    "النسيج الظهاري": ["ظهاري", "طلائي", "مطبق", "مكعبي", "حرشفي", "متحول", "بشره جلد"],
+    "النسيج الضام": ["نسيج ضام", "ضام رخو", "ارومه ليفيه", "خليه بدينه", "هستامين", "هيبارين", "الياف حيوانيه", "خلايا النسيج الضام", "شبكي", "مخاطاني", "انسجه رابطه", "خليه بلازميه", "اجسام مضاده"],
+    "النسيج الضام المتخصص": ["ضام متخصص", "دم", "عظم اسفنجي", "عظم", "غضروفي", "الياف صفر", "قنوات فولكمان", "خثريه", "صفيحات دمويه", "بلازما دم", "لمف", "ثرومبوبلاستين"],
+    "النسيج العضلي": ["عضلي", "عضله هيكليه", "عضلات ملساء", "عضله قلبيه", "ليف عضلي", "اقراص بينيه"],
+    "النسيج العصبي": ["عصبي", "دبق", "خليه عصبيه", "تشجرات"],
+  },
+  "6|التكاثر": {
+    "التكاثر الجنسي واللاجنسي والخضري": ["تكاثر لاجنسي", "تكاثر جنسي", "تكاثر خضري", "انشطار", "فسائل", "هايدرا"],
+    "تكوين النطف والبيوض": ["نطف", "تكوين نطف", "تكوين بيوض", "جسم قطبي"],
+    "التكاثر في الفيروسات والبدائيات": ["فيروس", "بكتيريا", "بدائيات"],
+    "التكاثر في الطليعيات والفطريات": ["براميسيوم", "يوغلينا", "كلاميدوموناس", "فطريات", "اقتران"],
+    "التكاثر في الحزازيات والسرخسيات": ["حزازيات", "سرخسيات", "ثالوس اولي", "تعاقب اجيال"],
+    "التكاثر في النباتات الزهرية والثمار والبذور": ["زهري", "ثمار", "بذور", "مدقه", "متك", "حبوب لقاح", "انبوب لقاح", "اخصاب مزدوج", "بويض ناضج", "فلقتين", "اعضاء زهريه", "تلقيح", "جويزاء", "اكياس لقاح", "تعاقب اجيال"],
+    "التكاثر في الحشرات": ["حشرات", "نحل"],
+    "التكاثر في الضفدع": ["ضفدع"],
+    "التكاثر في الإنسان": ["دوره مبيضيه", "دوره رحميه", "غده كوبر", "خصيه", "مبيض", "رحم"],
+    "التكاثر العذري والخنثي": ["تكاثر عذري", "خنثي", "سحالي سوطيه"],
+  },
+  "6|التكوين الجنيني": {
+    "مفهوم النمو والتمايز الخلوي": ["تمايز خلوي", "نمو خلوي"],
+    "مفهوم التكوين الجنيني ونظرياته": ["تكوين جنيني", "نظريه تكوين تراكمي", "نظريه تكوين مسبق"],
+    "التكوين الجنيني في الرميح": ["رميح", "طوربيد", "معيده"],
+    "التشوهات الخلقية والتوائم": ["تشوهات خلقيه", "توائم", "كحول على الجنين", "حمل وولاده"],
+    "الخلايا الجذعية والاستنساخ": ["خلايا جذعيه", "استنساخ"],
+    "تقانات علاج العقم": ["عقم", "اطفال انابيب"],
+  },
+  "6|علم الوراثة": {
+    "الوراثة المندلية والتهجين الأحادي": ["مندل", "بزاليا", "تهجين احادي", "تضريب اختباري"],
+    "التهجين الثنائي والتوزيع الحر": ["تهجين ثنائي", "توزيع حر"],
+    "الصفات المحوّرة على النسبة المندلية": ["سياده غير تامه", "عجول غباريه", "نسبه مندليه"],
+    "الأليلات المميتة والنفاذ الجيني": ["اليلات مميته", "نفاذ جيني", "زاحف", "ربع ناتج ميت"],
+    "الوراثة والجنس": ["كروموسوم جنسي", "مرتبط بالجنس", "هيموفيليا", "عمى الوان"],
+    "الارتباط والعبور الوراثي": ["ارتباط وراثي", "عبور وراثي", "تعابر"],
+    "الطفرات": ["طفره", "طفرات"],
+    "الوراثة البشرية": ["فصيلته", "rh", "تليف حوصلي", "امراض وراثيه", "هيموكلوبين"],
+    "الأساس الجزيئي للوراثة والهندسة الوراثية": ["هندسه وراثيه", "dna", "rna", "شفره وراثيه"],
+  },
+};
+
+/** تطبيع عربي للمطابقة: همزات وتاء مربوطة وتشكيل، وحذف «ال»
+ * من أول كل كلمة حتى «النسيج الأساس» يطابق «نسيج اساس». */
+const normAr = (s: string): string => s
+  .replace(/[ً-ٰٟـ]/g, "")
+  .replace(/[إأآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي")
+  .replace(/ؤ/g, "و").replace(/ئ/g, "ي")
+  .toLowerCase()
+  .replace(/[^a-z0-9؀-ۿ]+/g, " ")
+  .split(" ").filter(Boolean)
+  .map((w) => w.replace(/^(وال|فال|بال|كال|لل)/, "").replace(/^ال(?=.{3,})/, ""))
+  .join(" ");
+
+const conceptText = (c: Concept): string => normAr(Array.isArray(c) ? c[0] : c);
+const conceptWeight = (c: Concept): number =>
+  Array.isArray(c) ? c[1] : conceptText(c).includes(" ") ? 3 : 2;
+
+/** مفهوم يطابق نصًا مطبّعًا: العبارة كما هي، والمفردة كبادئة
+ * كلمة (مرستيم يطابق مرستيمية، ودم يطابق دموية لا مقدمة). */
+const conceptHits = (normText: string, c: Concept): boolean => {
+  const t = conceptText(c);
+  if (!t) return false;
+  if (t.includes(" ")) return ` ${normText} `.includes(` ${t} `) || normText.includes(t);
+  return normText.split(" ").some((w) => w.startsWith(t));
+};
+
+const GENERIC_TOPIC_WORDS = new Set([
+  "نسيج", "انسجه", "جهاز", "موضوع", "فصل", "درس", "بعض", "انواع",
+  "مفهوم", "تركيب", "وظيفه", "اهميه", "امراض", "اعضاء", "مكونات",
+]);
+
+/** مفاهيم مواضيع الدرس المختارة. الموضوع اليدوي أو المركّب
+ * (مثل «الأنسجة النباتية المرستيمية والنسيج الأساس» عنوانًا
+ * واحدًا) يتبنّى مفاهيم كل موضوع منهج يذكر مفهومًا منه،
+ * وإلا فكلمات اسمه المميزة مفاهيمه. */
+function selectedConcepts(
+  grade: number, chapter: string, topics: string[],
+): { perTopic: Map<string, Concept[]>; review: boolean } {
+  const lexicon = TOPIC_CONCEPTS[`${grade}|${chapter}`] ?? {};
+  const perTopic = new Map<string, Concept[]>();
+  let review = false;
+  for (const topic of topics) {
+    if (topic.includes("مراجعة الفصل")) { review = true; continue; }
+    if (lexicon[topic]) { perTopic.set(topic, lexicon[topic]!); continue; }
+    const normTopic = normAr(topic);
+    const adopted: Concept[] = [];
+    for (const concepts of Object.values(lexicon)) {
+      if (concepts.some((c) => conceptWeight(c) >= 2 && conceptHits(normTopic, c))) {
+        adopted.push(...concepts);
+      }
+    }
+    if (adopted.length) { perTopic.set(topic, adopted); continue; }
+    const words = normTopic.split(" ")
+      .filter((w) => w.length >= 4 && !GENERIC_TOPIC_WORDS.has(w));
+    perTopic.set(topic, words);
+  }
+  return { perTopic, review };
+}
+
+export type ScoredEval = {
+  q: EvalQuestion;
+  /** صلة السؤال بموضوع الدرس نفسه: كلما علت كان ألمّ */
+  score: number;
+  tier: "strong" | "relevant" | "partial" | "far";
+  axis: string;
+  primaryConcept: string;
+  coveredTopics: string[];
+  matchedConcepts: string[];
+};
+
+const evalAxis = (normQ: string): string => {
+  if (normQ.startsWith("ارسم")) return "رسم";
+  if (/^(عرف|ما المناعه|ما هو|ما هي)/.test(normQ)) return "تعريف";
+  if (/(قارن|فرق بين|اوجه التشابه|ماذا تختلف)/.test(normQ)) return "مقارنة";
+  if (/^(علل|فسر)/.test(normQ)) return "تعليل";
+  if (/^(عدد|اذكر انواع|ما انواع)/.test(normQ)) return "تعداد وأنواع";
+  if (/(موقع|وظيفه|اهميه|ما وظيفه)/.test(normQ)) return "موقع ووظيفة";
+  if (/مميزات/.test(normQ)) return "مميزات";
+  if (/^(اشرح|وضح|تتبع|صف)/.test(normQ)) return "شرح";
+  if (/(مثال|مسؤول|منشا|ماذا نسمي|حدد|متى|كيف)/.test(normQ)) return "تطبيق";
+  return "أخرى";
+};
+
+const tagYear = (tag: string): number => {
+  const digits = tag.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
+  const m = digits.match(/20\d\d/);
+  return m ? Number(m[0]) : 0;
+};
+
+/** درجة صلة كل سؤال بالفصل بموضوع الدرس المختار نفسه. */
+export function scoreEvaluation(
+  grade: number, chapter: string, topics: string[],
+): ScoredEval[] {
+  const pool = evalPool(grade, chapter);
+  const lexicon = TOPIC_CONCEPTS[`${grade}|${chapter}`] ?? {};
+  const { perTopic, review } = selectedConcepts(grade, chapter, topics);
+  const selectedNames = new Set(perTopic.keys());
+  const selectedConceptTexts = new Set<string>();
+  for (const cs of perTopic.values()) for (const c of cs) selectedConceptTexts.add(conceptText(c));
+
+  return pool.map((q) => {
+    const normQ = normAr(q.q);
+    let selScore = 0;
+    let primaryConcept = "";
+    let primaryWeight = 0;
+    const coveredTopics: string[] = [];
+    const matchedConcepts: string[] = [];
+    const hitConcepts = (concepts: Concept[]): { score: number; hits: Concept[] } => {
+      let score = 0; const hits: Concept[] = [];
+      const seen = new Set<string>();
+      for (const c of concepts) {
+        const t = conceptText(c);
+        if (seen.has(t) || !conceptHits(normQ, c)) continue;
+        seen.add(t); hits.push(c); score += conceptWeight(c);
+      }
+      return { score, hits };
+    };
+    if (review) {
+      // مراجعة الفصل: الفصل كله موضوع الدرس، والصلة بأي مفهوم منه
+      for (const [name, concepts] of Object.entries(lexicon)) {
+        const { score, hits } = hitConcepts(concepts);
+        if (score > 0) {
+          coveredTopics.push(name);
+          selScore += Math.min(score, 4);
+          for (const c of hits) {
+            matchedConcepts.push(conceptText(c));
+            if (conceptWeight(c) > primaryWeight) {
+              primaryWeight = conceptWeight(c); primaryConcept = conceptText(c);
+            }
+          }
+        }
+      }
+    } else {
+      for (const [name, concepts] of perTopic) {
+        const { score, hits } = hitConcepts(concepts);
+        if (score > 0) {
+          coveredTopics.push(name);
+          selScore += Math.min(score, 5);
+          for (const c of hits) {
+            matchedConcepts.push(conceptText(c));
+            if (conceptWeight(c) > primaryWeight) {
+              primaryWeight = conceptWeight(c); primaryConcept = conceptText(c);
+            }
+          }
+        }
+      }
+    }
+
+    // مواضيع أخرى من الفصل نفسه: خصم، إلا مقارنة مباشرة أحد
+    // طرفيها موضوع الدرس فيخفّ الخصم ولا يطغى الطرف الآخر.
+    let otherTopicsHit = 0;
+    if (!review) {
+      for (const [name, concepts] of Object.entries(lexicon)) {
+        if (selectedNames.has(name)) continue;
+        const own = concepts.filter((c) => !selectedConceptTexts.has(conceptText(c)));
+        if (hitConcepts(own).score >= 2) otherTopicsHit += 1;
+      }
+    }
+    const isComparison = /(قارن|فرق بين|اوجه التشابه|ماذا تختلف)/.test(normQ);
+    let score = selScore;
+    if (otherTopicsHit > 0) {
+      const penalty = Math.min(1.6 * otherTopicsHit, 4.8);
+      score -= isComparison && otherTopicsHit === 1 && selScore > 0 ? penalty / 2 : penalty;
+    }
+
+    // الوسم القديم كسر تعادل فقط: ما يرفع سؤالًا مفاهيمه لموضوع
+    // آخر، ولا يُحسب إن كانت مفاهيم السؤال كلها خارج الموضوع
+    const tagMatch = q.topics.some((t) => topics.includes(t));
+    if (tagMatch && selScore > 0) score += q.topics.length <= 2 ? 0.8 : 0.3;
+    if (selScore === 0 && otherTopicsHit === 0 && tagMatch && !review) score = 0.9;
+    if (selScore === 0 && otherTopicsHit > 0) score = Math.min(score, 0);
+
+    // سؤال متعدد الأجزاء أغلب أجزائه خارج الموضوع جزئي لا ملمّ:
+    // «وظيفة: الأقراص البينية؛ النسيج الأساس؛ الهيبارين» ثلثه فقط
+    const segments = q.q.split(/[،؛]/).map((s) => normAr(s)).filter((s) => s.length > 2);
+    if (segments.length >= 3 && selScore > 0 && !isComparison) {
+      const allSelected = [...perTopic.values()].flat();
+      const relevantSegments = segments.filter((seg) =>
+        allSelected.some((c) => conceptHits(seg, c))).length;
+      const choice = /(اجب عن|أجب عن)/.test(q.q);
+      const floor = choice ? 0.55 : 0.25;
+      score *= floor + (1 - floor) * (relevantSegments / segments.length);
+    }
+
+
+    // الأحدث وزاريًا يتقدم عند تساوي الصلة
+    const year = tagYear(q.tag);
+    if (score > 0 && year) score += Math.max(0, Math.min(0.5, (year - 2018) * 0.06));
+    // سؤال موسوم «وزاري» بلا سنة ودور يتأخر عن الموسوم كاملًا
+    // عند تقارب الصلة، فالوسم الكامل أوثق عند raad وطلابه
+    if (score > 0 && !year) score -= 0.6;
+
+    const tier: ScoredEval["tier"] =
+      score >= 3.5 ? "strong" : score >= 1.8 ? "relevant" : score >= 0.8 ? "partial" : "far";
+    return { q, score, tier, axis: evalAxis(normQ), primaryConcept, coveredTopics, matchedConcepts };
+  }).sort((a, b) => b.score - a.score);
+}
+
+/** الأسئلة الوزارية الملمة بموضوع الدرس نفسه (قوية أو مطابقة) */
 export const matchedEval = (grade: number, chapter: string, topics: string[]): EvalQuestion[] =>
-  evalPool(grade, chapter).filter((x) => x.topics.some((t) => topics.includes(t)));
+  scoreEvaluation(grade, chapter, topics)
+    .filter((x) => x.tier === "strong" || x.tier === "relevant")
+    .map((x) => x.q);
 
 export type EvaluationSet = {
   text: string;
-  /** كم سؤالًا من المجموعة مطابق لمواضيع الدرس */
+  /** كم سؤالًا من المجموعة ملمّ بموضوع الدرس نفسه */
   usedMatched: number;
-  /** كم سؤالًا وزاريًا مطابقًا متوفرًا أصلًا */
+  /** كم سؤالًا من المجموعة جزئي الصلة (الأقرب بعد الملمّ) */
+  usedPartial: number;
+  /** كم سؤالًا وزاريًا ملمًّا بموضوع الدرس متوفرًا أصلًا */
   matchedCount: number;
   /** كم سؤالًا وزاريًا بفصل الدرس كله بالمجموعة المدمجة */
   chapterCount: number;
+  /** عدد أسئلة المجموعة المعروضة (قد يقل عن خمسة إن قلّ الملمّ) */
+  pickedCount: number;
 };
 
-const rotate = <T,>(xs: T[], by: number): T[] => {
-  if (!xs.length) return xs;
-  const k = ((by % xs.length) + xs.length) % xs.length;
-  return [...xs.slice(k), ...xs.slice(0, k)];
+const tokenSet = (s: string): Set<string> => new Set(normAr(s).split(" ").filter(Boolean));
+const jaccard = (a: Set<string>, b: Set<string>): number => {
+  let inter = 0;
+  for (const x of a) if (b.has(x)) inter += 1;
+  return inter / Math.max(1, a.size + b.size - inter);
 };
 
 /**
- * مجموعة تقويم من خمسة أسئلة وزارية حقيقية. variant يبدّل
- * المجموعة بمجموعة أخرى من نفس البنك (بدائل raad)، وكل مجموعة
- * ثابتة لنفس المواضيع ورقم البديل حتى تنحفظ وتتكرر مثل ما اختارها.
+ * اختيار خمسة أسئلة وزارية ملمة بموضوع الدرس: صلة أولًا، ثم
+ * تنويع على محاور الموضوع (تعريف، موقع ووظيفة، مقارنة، تعليل،
+ * تعداد) ومواضيع الدرس ومفاهيمه، فلا يتكرر مفهوم واحد خمس
+ * مرات. إن قلّ الملمّ عن خمسة يُكمل بالأقرب جزئي الصلة بترتيب
+ * صلته، ولا يُملأ بأسئلة فصل بعيدة أبدًا: قد تطلع المجموعة
+ * أقل من خمسة وهذا أصدق من سؤال خارج الموضوع.
+ * variant يبدّل المجموعة بأخرى بنفس الصلة: أسئلة المجموعات
+ * السابقة تنخصم فتتقدم بدائلها الملمة.
  */
+function pickEvaluationSet(
+  scored: ScoredEval[], priorPicks: Map<string, number>,
+): ScoredEval[] {
+  const candidates = scored.filter((x) => x.tier !== "far");
+  const picked: ScoredEval[] = [];
+  const pickedTexts = new Set<string>();
+  const axisCount = new Map<string, number>();
+  const conceptCount = new Map<string, number>();
+  const covered = new Set<string>();
+  const pickedConcepts = new Set<string>();
+  while (picked.length < 5) {
+    let best: ScoredEval | null = null;
+    let bestValue = -Infinity;
+    for (const x of candidates) {
+      if (pickedTexts.has(x.q.q)) continue;
+      // الجزئي ما يدخل إلا إذا ما بقى ملمّ يكمل الخمسة، وبحد
+      // سؤالين: مجموعة أغلبها جزئي ما عادت ملمة بالموضوع
+      const remainingMatched = candidates.filter((y) =>
+        !pickedTexts.has(y.q.q) && y.tier !== "partial").length;
+      if (x.tier === "partial" && picked.length + remainingMatched >= 5) continue;
+      const partialCap = candidates.some((y) => y.tier !== "partial") ? 2 : 5;
+      if (x.tier === "partial" && picked.filter((y) => y.tier === "partial").length >= partialCap) continue;
+      let value = x.score;
+      value -= 8 * (priorPicks.get(x.q.q) ?? 0);
+      value += 2.2 * x.coveredTopics.filter((t) => !covered.has(t)).length;
+      // محور فرعي جديد من الموضوع (كامبيوم بعد المرستيم القمي
+      // مثلًا) يتقدم على تكرار مفهوم انغطى بالمجموعة
+      value += Math.min(1.6, 0.8 * x.matchedConcepts.filter((c) => !pickedConcepts.has(c)).length);
+      value -= 1.6 * (axisCount.get(x.axis) ?? 0);
+      if (x.primaryConcept) value -= 2.2 * (conceptCount.get(x.primaryConcept) ?? 0);
+      for (const p of picked) {
+        if (jaccard(tokenSet(x.q.q), tokenSet(p.q.q)) > 0.55) value -= 4;
+      }
+      if (value > bestValue) { bestValue = value; best = x; }
+    }
+    if (!best) break;
+    picked.push(best);
+    pickedTexts.add(best.q.q);
+    axisCount.set(best.axis, (axisCount.get(best.axis) ?? 0) + 1);
+    if (best.primaryConcept) {
+      conceptCount.set(best.primaryConcept, (conceptCount.get(best.primaryConcept) ?? 0) + 1);
+    }
+    for (const t of best.coveredTopics) covered.add(t);
+    for (const c of best.matchedConcepts) pickedConcepts.add(c);
+  }
+  return picked;
+}
+
 export function buildEvaluation(
   grade: number, chapter: string, topics: string[], variant = 0,
 ): EvaluationSet {
-  const pool = evalPool(grade, chapter);
-  const matched = matchedEval(grade, chapter, topics);
-  const rest = pool.filter((x) => !matched.includes(x));
-  const picked: EvalQuestion[] = [];
-  for (const x of rotate(matched, variant * 3)) {
-    if (picked.length >= 5) break;
-    picked.push(x);
-  }
-  const usedMatched = picked.length;
-  for (const x of rotate(rest, variant * 5)) {
-    if (picked.length >= 5) break;
-    if (!picked.includes(x)) picked.push(x);
+  const scored = scoreEvaluation(grade, chapter, topics);
+  const matchedCount = scored.filter((x) => x.tier === "strong" || x.tier === "relevant").length;
+  const effectiveVariant = ((variant % 12) + 12) % 12;
+  const priorPicks = new Map<string, number>();
+  let picked: ScoredEval[] = [];
+  for (let v = 0; v <= effectiveVariant; v++) {
+    picked = pickEvaluationSet(scored, priorPicks);
+    for (const x of picked) priorPicks.set(x.q.q, (priorPicks.get(x.q.q) ?? 0) + 1);
   }
   return {
-    text: picked.map((x, i) => `${i + 1}- ${x.q} (${x.tag})`).join("\n"),
-    usedMatched,
-    matchedCount: matched.length,
-    chapterCount: pool.length,
+    text: picked.map((x, i) => `${i + 1}- ${x.q.q}`).join("\n"),
+    usedMatched: picked.filter((x) => x.tier !== "partial").length,
+    usedPartial: picked.filter((x) => x.tier === "partial").length,
+    matchedCount,
+    chapterCount: evalPool(grade, chapter).length,
+    pickedCount: picked.length,
   };
 }
 
-/** سؤال وزاري بديل واحد ما موجود بالمجموعة الحالية، المطابق أولًا */
+/** سؤال وزاري بديل واحد ملمّ بموضوع الدرس ما موجود بالمجموعة
+ * الحالية، بترتيب الصلة والتنويع عن أسئلة المجموعة نفسها.
+ * البعيد عن الموضوع ما يطلع بديلًا أبدًا. */
 export function alternativeEvalQuestion(
   grade: number, chapter: string, topics: string[], currentText: string, variant: number,
 ): EvalQuestion | null {
-  const matched = matchedEval(grade, chapter, topics);
-  const rest = evalPool(grade, chapter).filter((x) => !matched.includes(x));
-  const candidates = [...matched, ...rest].filter((x) => !currentText.includes(x.q));
-  if (!candidates.length) return null;
-  return candidates[((variant % candidates.length) + candidates.length) % candidates.length]!;
+  const scored = scoreEvaluation(grade, chapter, topics)
+    .filter((x) => x.tier !== "far" && !currentText.includes(x.q.q));
+  if (!scored.length) return null;
+  const currentAxes = new Set<string>();
+  const currentConcepts = new Set<string>();
+  for (const x of scoreEvaluation(grade, chapter, topics)) {
+    if (currentText.includes(x.q.q)) {
+      currentAxes.add(x.axis);
+      if (x.primaryConcept) currentConcepts.add(x.primaryConcept);
+    }
+  }
+  const ranked = [...scored].sort((a, b) => {
+    const value = (x: ScoredEval) => x.score
+      - (currentAxes.has(x.axis) ? 1.2 : 0)
+      - (x.primaryConcept && currentConcepts.has(x.primaryConcept) ? 1.8 : 0);
+    return value(b) - value(a);
+  });
+  const k = ((variant % ranked.length) + ranked.length) % ranked.length;
+  return ranked[k]!.q;
+}
+
+/**
+ * إخفاء وسوم «وزاري + السنة والدور» من عرض التقويم (طلب raad
+ * 2026-12-25: «الغي وسوم وزاري كدام سؤال التقويم»): الاختيار
+ * يبقى وزاريًا من البنك داخليًا، والوسم ما يطلع بالمعاينة ولا
+ * الطباعة ولا PDF. الخطط المحفوظة القديمة وسومها بنصها، فهذا
+ * ينزعها عند العرض فقط بلا مسّ بياناتها المحفوظة.
+ */
+export const stripEvalTags = (text: string): string =>
+  text.split("\n").map((line) => line.replace(/\s*\(وزاري[^)]*\)\s*$/, "")).join("\n");
+
+/** هل نص التقويم الحالي أسئلة من البنك الوزاري فعلًا؟ الوسم ما
+ * عاد ظاهرًا بالنص، فالمطابقة بنص السؤال نفسه مع بنك الفصل. */
+export function isMinisterialEvaluation(grade: number, chapter: string, text: string): boolean {
+  const lines = stripEvalTags(text).split("\n")
+    .map((x) => x.replace(/^\s*[0-9٠-٩]+\s*[-–.)]\s*/, "").trim()).filter(Boolean);
+  if (!lines.length) return false;
+  const poolTexts = new Set(evalPool(grade, chapter).map((x) => x.q.trim()));
+  const matched = lines.filter((x) => poolTexts.has(x)).length;
+  return matched >= Math.ceil(lines.length / 2);
 }
