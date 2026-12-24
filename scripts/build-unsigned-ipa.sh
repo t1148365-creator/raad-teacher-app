@@ -73,9 +73,9 @@ for f in "$G2" "$S" "$L"; do
 done
 ok "three bundles decode to non-empty complete HTML"
 
-# Sijilli 1.2.3
-G 'الإصدار 1.2.3' "$S"
-G 'content="1.2.3"' "$S"
+# Sijilli 1.2.5
+G 'الإصدار 1.2.5' "$S"
+G 'content="1.2.5"' "$S"
 G 'btn-telegram-publish' "$S"
 G 'مشاركة (واتساب وغيره)' "$S"
 N 'vertical="middle"' "$S"
@@ -83,7 +83,8 @@ G 'excelSheetName' "$S"
 G 'MAX_IMPORT_BYTES' "$S"
 G 'function gradeCells' "$S"
 G 'function splitCells' "$S"
-ok "sijilli 1.2.3 gates (publish buttons, Excel XML, 5MB import guard, grade parsers)"
+G '-webkit-text-fill-color:#c62828' "$S"
+ok "sijilli 1.2.5 gates (publish buttons, Excel XML, 5MB import guard, grade parsers)"
 
 # Generator 1.3.6
 G '1.3.6' "$G2"

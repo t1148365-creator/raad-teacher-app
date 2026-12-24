@@ -8,7 +8,7 @@ import WebKit
 /// version must match MARKETING_VERSION in project.yml; each
 /// program carries its own version, shown next to its own name.
 enum AppVersion {
-    static let app = "1.0.18"
+    static let app = "1.0.19"
 }
 
 extension Color {
@@ -54,7 +54,7 @@ enum ProgramKind: String, CaseIterable, Identifiable {
     /// it is never confused with the app version.
     var version: String {
         switch self {
-        case .sijilli: return "1.2.3"
+        case .sijilli: return "1.2.5"
         case .generator: return "1.3.6"
         case .lessonPlan: return "1.8.4"
         }

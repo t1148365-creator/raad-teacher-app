@@ -88,15 +88,16 @@ def verify_programs(decoded: dict[str, str]) -> None:
     lp = decoded["lesson-plan"]
 
     check(
-        "sijilli 1.2.3, excel & 5MB guards",
-        "الإصدار 1.2.3" in sij
-        and 'content="1.2.3"' in sij
+        "sijilli 1.2.5, excel & 5MB guards",
+        "الإصدار 1.2.5" in sij
+        and 'content="1.2.5"' in sij
         and "btn-telegram-publish" in sij
         and "مشاركة (واتساب وغيره)" in sij
         and "remedial-alert" in sij
         and 'vertical="middle"' not in sij
         and "excelSheetName" in sij
-        and "MAX_IMPORT_BYTES" in sij,
+        and "MAX_IMPORT_BYTES" in sij
+        and "-webkit-text-fill-color:#c62828" in sij,
     )
 
     m = re.search(r"window\.__BIOLOGY_STANDALONE__=(\{.*?\});?\s*</script>", gen, re.S)
