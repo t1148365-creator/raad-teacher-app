@@ -922,7 +922,7 @@ export function App() {
       // محاولتا Gemini ومهلتهما داخل localApi نفسه (25 ثانية × 2)،
       // فالمسبح هنا مقعد واحد بلا إعادة ولا سباق مكرر فوقهما
       aiSection(fn, {
-        attempts: 1, hedge: false, timeoutMs: 55_000,
+        attempts: 1, hedge: false, timeoutMs: 15_000,
         onRetry: (n, e) => {
           logEvent(`قسم ${key}: إعادة محاولة ${n} (${failureReason(e)})`);
           if (genId.current === id) setGen((prev) => (prev ? { ...prev, retrying: [...new Set([...(prev.retrying ?? []), key])] } : prev));
@@ -1148,7 +1148,7 @@ export function App() {
             commit({ active: [...new Set([...(job.active ?? []), i])], failed: job.failed.filter((x) => x !== i) });
             return fn();
           }, {
-            attempts: 1, hedge: false, timeoutMs: 55_000,
+            attempts: 1, hedge: false, timeoutMs: 15_000,
             stopped: () => batchStop.current,
             onRetry: (n, e) => {
               logEvent(`فصل كامل: خطة ${i + 1} قسم ${name} إعادة ${n} (${failureReason(e)})`);
@@ -3189,7 +3189,7 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
       return aiSection(() => api.regenerateSection({
         grade: plan.grade, chapter: plan.chapter, topics: d.topics, lessonType: d.lessonType, section,
         current: section === "objectives" ? d.objectives.join("\n") : String(d[section] ?? ""),
-      }), { attempts: 1, hedge: false, timeoutMs: 55_000 }).then((r) => ({ section, ...r }));
+      }), { attempts: 1, hedge: false, timeoutMs: 15_000 }).then((r) => ({ section, ...r }));
     },
     onSuccess: ({ section, text, objectives }) => {
       if (section === "objectives" && objectives.length) set({ objectives: objectives.slice(0, 6) });

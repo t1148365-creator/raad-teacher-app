@@ -23,7 +23,7 @@ const SECRET_KEYS = [GEMINI_KEY_STORAGE, TELEGRAM_KEY_STORAGE] as const;
 const MAX_GENCACHE_ENTRIES = 120;
 const MAX_LOCAL_ANNUAL_BYTES = 2.5 * 1024 * 1024;
 const GEMINI_ENDPOINT =
-  "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
 
 const ANNUAL_DB_NAME = "lkht-annual-db";
 const ANNUAL_STORE_NAME = "files";
@@ -180,11 +180,16 @@ function advancePointer(
 
 /* ---------- مفتاح Gemini المحلي (لا يدخل أي نسخة احتياطية) ---------- */
 
+// قاطع دائرة: أول فشل حاسم يوقف Gemini لبقية الجلسة ويسقط كل
+// قسم بعده فورًا للبديل المحلي بلا شبكة. يُصفَّر عند تغيير المفتاح.
+let geminiCircuitOpen = false;
+
 export function getGeminiApiKey(): string {
   return (lsGet(GEMINI_KEY_STORAGE) ?? "").trim();
 }
 
 export function setGeminiApiKey(key: string): void {
+  geminiCircuitOpen = false;
   const trimmed = key.trim();
   if (!trimmed) {
     lsRemove(GEMINI_KEY_STORAGE);
@@ -556,19 +561,24 @@ function draftPrompt(a: DraftArgs): string {
 }
 
 /**
- * استدعاء Gemini السريع (v1.9.0): thinkingBudget صفر حتى ما يصرف
- * النموذج وقته بالتفكير قبل الكتابة، وسقف إخراج لكل قسم على
- * كدّه (512 للرأس والذيل، 768 لتنفيذ الدرس وإعادة الصياغة)،
- * ومهلة 25 ثانية للمحاولة ومحاولتان بس، فأسوأ حال يرجع البديل
- * المحلي الكامل بسرعة بدل تعليق التوليد. المفتاح يروح بترويسة
- * x-goog-api-key لا بالرابط، حتى ما ينكتب بسجلات الخوادم الوسيطة.
+ * استدعاء Gemini السريع: نموذج gemini-3.5-flash-lite (القديم
+ * gemini-2.5-flash تقاعد للمفاتيح الجديدة ويرجع 404)، بلا
+ * thinkingConfig، وسقف إخراج لكل قسم على كدّه (512 للرأس
+ * والذيل، 768 لتنفيذ الدرس وإعادة الصياغة)، ومهلة 12 ثانية
+ * ومحاولة واحدة بس، وقاطع دائرة يفتح عند أول فشل حاسم
+ * (400/401/403/404/429 أو مهلة) فيسقط كل قسم بعده فورًا
+ * للبديل المحلي الكامل بلا شبكة بدل تعليق التوليد. المفتاح
+ * يروح بترويسة x-goog-api-key لا بالرابط.
  */
-const GEMINI_TIMEOUT_MS = 25_000;
-const GEMINI_ATTEMPTS = 2;
+const GEMINI_TIMEOUT_MS = 12_000;
+const GEMINI_ATTEMPTS = 1;
 
 async function callGeminiText(
   prompt: string, apiKey: string, jsonMode: boolean, maxOutputTokens: number,
 ): Promise<string> {
+  if (geminiCircuitOpen) {
+    throw new Error("Gemini متوقف هالجلسة بعد فشل سابق — البديل المحلي");
+  }
   let lastError: Error = new Error("تعثّر الاتصال بخدمة Gemini");
   for (let attempt = 1; attempt <= GEMINI_ATTEMPTS; attempt++) {
     const controller = new AbortController();
@@ -584,11 +594,11 @@ async function callGeminiText(
             ...(jsonMode ? { responseMimeType: "application/json" } : {}),
             temperature: 0.45,
             maxOutputTokens,
-            thinkingConfig: { thinkingBudget: 0 },
           },
         }),
       });
       if (!res.ok) {
+        if ([400, 401, 403, 404, 429].includes(res.status)) geminiCircuitOpen = true;
         // مفتاح مرفوض ما يتصلّح بإعادة المحاولة؛ نرجع فورًا للبديل المحلي
         if (res.status === 401 || res.status === 403) {
           throw new Error("مفتاح Gemini غير صالح أو مرفوض");
@@ -604,8 +614,9 @@ async function callGeminiText(
       if (!text) throw new Error("رد خدمة الكتابة وصل فارغًا");
       return text;
     } catch (e) {
+      if (e instanceof Error && e.name === "AbortError") geminiCircuitOpen = true;
       lastError = e instanceof Error && e.name === "AbortError"
-        ? new Error("خدمة الكتابة ما ردّت ضمن 25 ثانية")
+        ? new Error("خدمة الكتابة ما ردّت ضمن 12 ثانية")
         : e instanceof Error ? e : new Error(String(e));
       if (/غير صالح أو مرفوض/.test(lastError.message)) break;
     } finally {

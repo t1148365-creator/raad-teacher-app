@@ -131,7 +131,9 @@ def verify_programs(decoded: dict[str, str]) -> None:
         and "footerNote" in lp
         and "fonts.css" in lp
         and "x-goog-api-key" in lp
-        and "thinkingBudget" in lp
+        and "gemini-3.5-flash-lite" in lp
+        and "thinkingBudget" not in lp
+        and "gemini-2.5-flash" not in lp
         and "?key=" not in lp
         and "@hatch/space-sdk" not in lp,
     )
