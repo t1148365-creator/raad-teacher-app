@@ -44,8 +44,11 @@
   }
 }
 
-body { font-family: "IBM Plex Sans Arabic", system-ui, sans-serif; }
-.font-amiri { font-family: "Amiri", serif; }
+/* خط raad المختار من قائمة الخطوط (v1.9.0): fonts.ts يضبط
+   --app-font قبل أول رسم وعند كل تبديل، والاحتياطي هنا للفتح الأول */
+body { font-family: var(--app-font, "IBM Plex Sans Arabic", Tahoma, Arial, sans-serif); }
+button, input, select, textarea { font-family: inherit; }
+.font-amiri { font-family: "Amiri", "Traditional Arabic", serif; }
 
 @layer base {
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {

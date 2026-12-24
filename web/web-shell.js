@@ -114,6 +114,11 @@
       "  font-size:12px;font-weight:700;color:rgba(250,246,231,0.92);white-space:nowrap;",
       "  display:inline-flex;align-items:center;gap:6px;",
       "}",
+      "#raad-web-shell-bar .raad-ws-offline{",
+      "  display:none;font-size:12px;font-weight:700;white-space:nowrap;",
+      "  background:#c62828;color:#ffffff;border-radius:999px;padding:4px 10px;",
+      "}",
+      "#raad-web-shell-bar .raad-ws-offline.on{display:inline-flex;align-items:center;gap:5px;}",
       "@media (max-width:560px){",
       "  #raad-web-shell-bar{padding:calc(6px + env(safe-area-inset-top,0px)) 8px 6px 8px;gap:6px;}",
       "  #raad-web-shell-bar .raad-ws-brand{display:none;}",
@@ -160,11 +165,32 @@
     brand.className = "raad-ws-brand";
     brand.textContent = "برامج الأستاذ raad · التطبيق __APP_VERSION__";
 
+    var offline = document.createElement("span");
+    offline.className = "raad-ws-offline";
+    offline.id = "raad-ws-offline";
+    offline.setAttribute("role", "status");
+    offline.textContent = "بلا نت — تعمل من النسخة المحفوظة";
+
     nav.appendChild(links);
+    nav.appendChild(offline);
     nav.appendChild(brand);
 
     document.body.insertBefore(nav, document.body.firstChild);
+    updateOfflineBadge();
   }
+
+  function updateOfflineBadge() {
+    var badge = document.getElementById("raad-ws-offline");
+    if (!badge) return;
+    if (navigator.onLine === false) {
+      badge.classList.add("on");
+    } else {
+      badge.classList.remove("on");
+    }
+  }
+
+  window.addEventListener("offline", updateOfflineBadge);
+  window.addEventListener("online", updateOfflineBadge);
 
 
   function registerServiceWorker() {

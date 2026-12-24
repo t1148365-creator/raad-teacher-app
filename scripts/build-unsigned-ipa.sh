@@ -73,9 +73,9 @@ for f in "$G2" "$S" "$L"; do
 done
 ok "three bundles decode to non-empty complete HTML"
 
-# Sijilli 1.2.3
-G 'الإصدار 1.2.3' "$S"
-G 'content="1.2.3"' "$S"
+# Sijilli 1.2.7
+G 'الإصدار 1.2.7' "$S"
+G 'content="1.2.7"' "$S"
 G 'btn-telegram-publish' "$S"
 G 'مشاركة (واتساب وغيره)' "$S"
 N 'vertical="middle"' "$S"
@@ -83,20 +83,47 @@ G 'excelSheetName' "$S"
 G 'MAX_IMPORT_BYTES' "$S"
 G 'function gradeCells' "$S"
 G 'function splitCells' "$S"
-ok "sijilli 1.2.3 gates (publish buttons, Excel XML, 5MB import guard, grade parsers)"
+G '-webkit-text-fill-color:#c62828' "$S"
+ok "sijilli 1.2.7 gates (publish buttons, Excel XML, 5MB import guard, grade parsers)"
 
-# Generator 1.3.6
+# Generator 1.3.6 (bank 5935, checked in web/build-pages.py)
 G '1.3.6' "$G2"
 N './assets/' "$G2"
 G 'localStorage.getItem' "$G2"
 N '__raadStorage' "$G2"
 ok "generator 1.3.6 gates (native storage, no ./assets/, no legacy storage key)"
 
-# Lesson plan 1.8.4
+# Lesson plan 1.9.0
 G 'الخطة اليومية والسنوية' "$L"
+G 'v1.9.0' "$L"
 G 'annualFiles' "$L"
+G 'footerNote' "$L"
+G 'fonts.css' "$L"
+G 'x-goog-api-key' "$L"
+G 'gemini-3.5-flash-lite' "$L"
+N 'thinkingBudget' "$L"
+N 'gemini-2.5-flash' "$L"
 N '@hatch/space-sdk' "$L"
-ok "lesson-plan gates (annual backup present, no Hatch SDK)"
+N '?key=' "$L"
+ok "lesson-plan 1.9.0 gates (fonts, footerNote, annual backup, Gemini header key, no Hatch SDK)"
+
+# Shared fonts.css: 34 faces, 7 open families, in app resources and web/
+test -s "$RES/fonts.css" || fail "$RES/fonts.css missing"
+test -s "web/fonts.css" || fail "web/fonts.css missing"
+cmp -s "$RES/fonts.css" "web/fonts.css" || fail "fonts.css differs between app resources and web/"
+python3 - <<'PYEOF'
+import re, sys
+css = open("RaadTeacher/Resources/fonts.css", encoding="utf-8").read()
+faces = css.count("@font-face")
+families = sorted(set(re.findall(r"font-family: '([^']+)'", css)))
+if faces != 34 or len(families) != 7:
+    sys.exit("FAIL fonts.css faces=%d families=%s" % (faces, families))
+print("PASS fonts.css 34 faces, 7 families: " + ", ".join(families))
+PYEOF
+ok "shared fonts.css gates (34 faces, 7 families, app == web)"
+grep -qF 'fonts.css' RaadTeacher/AppStore.swift || fail "LocalSchemeHandler does not serve fonts.css"
+grep -qF '"text/css"' RaadTeacher/AppStore.swift || fail "fonts.css is not served as text/css"
+ok "LocalSchemeHandler serves fonts.css as text/css"
 
 # no credential anywhere
 if grep -qE '[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}' "$G2" "$S" "$L"; then
@@ -209,7 +236,7 @@ ok "xcodebuild finished"
 
 APP="$WORK/Build/Products/Release-iphoneos/RaadTeacher.app"
 test -d "$APP" || fail "$APP was not produced"
-for f in generator.html sijilli.html lesson-plan.html; do
+for f in generator.html sijilli.html lesson-plan.html fonts.css; do
   test -f "$APP/$f" || fail "$f is not inside the built app"
 done
 test "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" = "$VERSION" \
@@ -243,6 +270,7 @@ required = [
     "Payload/RaadTeacher.app/generator.html",
     "Payload/RaadTeacher.app/sijilli.html",
     "Payload/RaadTeacher.app/lesson-plan.html",
+    "Payload/RaadTeacher.app/fonts.css",
 ]
 missing = [n for n in required if n not in names]
 if missing:
@@ -253,7 +281,7 @@ if not icons:
 digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
 size = os.path.getsize(path)
 lines = [
-    "PASS IPA contains Info.plist, binary, three bundles, %d icon file(s)" % len(icons),
+    "PASS IPA contains Info.plist, binary, three bundles, fonts.css, %d icon file(s)" % len(icons),
     "version=%s build=%s" % (version, build),
     "bytes=%d" % size,
     "sha256=%s" % digest,

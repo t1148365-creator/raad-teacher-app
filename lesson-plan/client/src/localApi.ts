@@ -10,6 +10,7 @@ import type { SheetHeader } from "./planSheet";
 import { DEFAULT_HEADER } from "./planSheet";
 
 export const PLANS_KEY = "lkht-plans-v1";
+export const TRASH_KEY = "lkht-trash-v1";
 export const HEADER_KEY = "lkht-header-v1";
 export const SCHOOL_KEY = "lkht-school-v1";
 export const POINTERS_KEY = "lkht-pointers-v1";
@@ -23,7 +24,7 @@ const SECRET_KEYS = [GEMINI_KEY_STORAGE, TELEGRAM_KEY_STORAGE] as const;
 const MAX_GENCACHE_ENTRIES = 120;
 const MAX_LOCAL_ANNUAL_BYTES = 2.5 * 1024 * 1024;
 const GEMINI_ENDPOINT =
-  "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
 
 const ANNUAL_DB_NAME = "lkht-annual-db";
 const ANNUAL_STORE_NAME = "files";
@@ -45,6 +46,11 @@ export type PlanRow = {
   updatedAt: string;
 };
 
+export type TrashRow = {
+  plan: PlanRow;
+  deletedAt: string;
+};
+
 export type AnnualMeta = {
   id: number;
   grade: number;
@@ -58,6 +64,7 @@ export type AnnualRow = AnnualMeta & {
 
 export type ListAllResponse = {
   plans: PlanRow[];
+  trash: TrashRow[];
   annual: AnnualRow[];
   school: string;
   pointers: Record<string, StoredPointer>;
@@ -109,6 +116,8 @@ export type StandaloneBackup = {
   version: 1;
   exportedAt: string;
   plans: PlanRow[];
+  /** سلة المحذوفات؛ اختيارية حتى النسخ الاحتياطية القديمة تُستورد كما هي */
+  trash?: TrashRow[];
   header: SheetHeader | null;
   school: string;
   pointers: Record<string, StoredPointer>;
@@ -180,11 +189,42 @@ function advancePointer(
 
 /* ---------- مفتاح Gemini المحلي (لا يدخل أي نسخة احتياطية) ---------- */
 
+// قاطع دائرة بدرجتين:
+//  • حاسم (400/401/403/404): المفتاح أو النموذج أو شكل الطلب مرفوض،
+//    فإعادة المحاولة ما تنفع — يبقى مقفولًا لبقية الجلسة.
+//  • مؤقت (429/مهلة): تعثّر زمني، فتُهدّأ الطلبات مدة قصيرة وترجع
+//    وحدها بدل ما تخسّر raad خدمة الكتابة لبقية الجلسة.
+// عند تراكم GEMINI_SOFT_LIMIT تعثّرات مؤقتة يصير حاسمًا، حتى لا
+// يتحوّل كل قسم إلى انتظار 12 ثانية. كل الحالة تُصفَّر بتغيير المفتاح.
+let geminiCircuitOpen = false;
+let geminiCooldownUntil = 0;
+let geminiSoftFails = 0;
+const GEMINI_SOFT_LIMIT = 3;
+const GEMINI_429_COOLDOWN_MS = 60_000;
+const GEMINI_TIMEOUT_COOLDOWN_MS = 20_000;
+
+// عدّ الموجات لا الطلبات: التوليد متوازٍ حتى 6 طلبات، فموجة 429/مهلة
+// واحدة تصلنا 6 مرات دفعة واحدة. أول فشل بالموجة يفتح التهدئة ويُحسب
+// مرة واحدة، وبقية فشل الموجة نفسها (التهدئة فعّالة أصلًا) لا يزيد
+// العدّاد، وإلا تجاوزنا حدّ 3 فورًا وقفلنا الجلسة — وهو ما صُممت
+// التهدئة لتفاديه. التهدئة تُمدَّد للأطول دائمًا.
+function noteGeminiSoftFail(cooldownMs: number): void {
+  const now = Date.now();
+  const waveAlreadyCounted = geminiCooldownUntil > now;
+  geminiCooldownUntil = Math.max(geminiCooldownUntil, now + cooldownMs);
+  if (waveAlreadyCounted) return;
+  geminiSoftFails += 1;
+  if (geminiSoftFails >= GEMINI_SOFT_LIMIT) geminiCircuitOpen = true;
+}
+
 export function getGeminiApiKey(): string {
   return (lsGet(GEMINI_KEY_STORAGE) ?? "").trim();
 }
 
 export function setGeminiApiKey(key: string): void {
+  geminiCircuitOpen = false;
+  geminiCooldownUntil = 0;
+  geminiSoftFails = 0;
   const trimmed = key.trim();
   if (!trimmed) {
     lsRemove(GEMINI_KEY_STORAGE);
@@ -276,6 +316,30 @@ export function buildChapterDates(
   return out;
 }
 
+/** تواريخ حصص الأسبوع القادم (يبدأ الأحد): أيام الحصص الأسبوعية
+ * المختارة داخل ذلك الأسبوع وحده، مع تخطي العطل المستثناة. */
+export function buildWeekDates(schedule: ScheduleConfig, fromIso?: string): string[] {
+  const clean = normalizeSchedule(schedule);
+  const allowed = new Set(clean.days);
+  const holidays = new Set(clean.holidays);
+  const base = fromIso && /^\d{4}-\d{2}-\d{2}$/.test(fromIso)
+    ? new Date(`${fromIso}T12:00:00`)
+    : new Date();
+  base.setHours(12, 0, 0, 0);
+  // الأحد القادم بصرامة: إن اليوم الأحد فالأسبوع القادم يبدأ بعد 7 أيام
+  const untilSunday = (7 - base.getDay()) % 7 || 7;
+  const sunday = new Date(base.getTime());
+  sunday.setDate(sunday.getDate() + untilSunday);
+  const out: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(sunday.getTime());
+    d.setDate(d.getDate() + i);
+    const iso = formatIsoLocal(d);
+    if (allowed.has(d.getDay()) && !holidays.has(iso)) out.push(iso);
+  }
+  return out;
+}
+
 /* ---------- التخزين المؤقت لأقسام التوليد ---------- */
 
 type GenCacheMap = Record<string, { v: unknown; t: number }>;
@@ -332,6 +396,30 @@ function readPlans(): PlanRow[] {
 
 function writePlans(plans: PlanRow[]): void {
   lsSet(PLANS_KEY, JSON.stringify(plans));
+}
+
+function isPlanRow(p: unknown): p is PlanRow {
+  return !!p && typeof p === "object" &&
+    typeof (p as PlanRow).id === "number" &&
+    typeof (p as PlanRow).grade === "number" &&
+    typeof (p as PlanRow).chapter === "string" &&
+    !!(p as PlanRow).data && typeof (p as PlanRow).data === "object";
+}
+
+function readTrash(): TrashRow[] {
+  const parsed = readJson<unknown>(TRASH_KEY, []);
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set<number>();
+  return parsed
+    .filter((x): x is TrashRow =>
+      !!x && typeof x === "object" && isPlanRow((x as TrashRow).plan) &&
+      typeof (x as TrashRow).deletedAt === "string")
+    .filter((x) => (seen.has(x.plan.id) ? false : (seen.add(x.plan.id), true)))
+    .sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+}
+
+function writeTrash(trash: TrashRow[]): void {
+  lsSet(TRASH_KEY, JSON.stringify(trash));
 }
 
 function readPointers(): Record<string, StoredPointer> {
@@ -555,43 +643,90 @@ function draftPrompt(a: DraftArgs): string {
 `;
 }
 
-async function callGeminiText(prompt: string, apiKey: string, jsonMode: boolean): Promise<string> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 45_000);
-  try {
-    const res = await fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: jsonMode
-          ? { responseMimeType: "application/json", temperature: 0.45 }
-          : { temperature: 0.45 },
-      }),
-    });
-    if (!res.ok) {
-      if (res.status === 429) throw new Error("خدمة الكتابة مزدحمة هالمرة (429)");
-      if (res.status === 401 || res.status === 403) {
-        throw new Error("مفتاح Gemini غير صالح أو مرفوض");
-      }
-      throw new Error(`تعثّر الاتصال بخدمة Gemini (${res.status})`);
-    }
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("").trim() ?? "";
-    if (!text) throw new Error("رد خدمة الكتابة وصل فارغًا");
-    return text;
-  } catch (e) {
-    if (e instanceof Error && e.name === "AbortError") {
-      throw new Error("خدمة الكتابة ما ردّت ضمن المهلة");
-    }
-    throw e;
-  } finally {
-    window.clearTimeout(timer);
+/**
+ * استدعاء Gemini السريع: نموذج gemini-3.5-flash-lite (القديم
+ * gemini-2.5-flash تقاعد للمفاتيح الجديدة ويرجع 404)، بلا
+ * thinkingConfig، وسقف إخراج لكل قسم على كدّه (512 للرأس
+ * والذيل، 768 لتنفيذ الدرس وإعادة الصياغة)، ومهلة 12 ثانية
+ * ومحاولة واحدة بس، وقاطع دائرة يفتح عند أول فشل حاسم
+ * (400/401/403/404/429 أو مهلة) فيسقط كل قسم بعده فورًا
+ * للبديل المحلي الكامل بلا شبكة بدل تعليق التوليد. المفتاح
+ * يروح بترويسة x-goog-api-key لا بالرابط.
+ */
+const GEMINI_TIMEOUT_MS = 12_000;
+const GEMINI_ATTEMPTS = 1;
+
+async function callGeminiText(
+  prompt: string, apiKey: string, jsonMode: boolean, maxOutputTokens: number,
+): Promise<string> {
+  if (geminiCircuitOpen) {
+    throw new Error("Gemini متوقف هالجلسة بعد فشل سابق — البديل المحلي");
   }
+  if (geminiCooldownUntil > Date.now()) {
+    throw new Error("Gemini مهدّأ مؤقتًا بعد تعثّر — البديل المحلي");
+  }
+  let lastError: Error = new Error("تعثّر الاتصال بخدمة Gemini");
+  for (let attempt = 1; attempt <= GEMINI_ATTEMPTS; attempt++) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+    try {
+      const res = await fetch(GEMINI_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            ...(jsonMode ? { responseMimeType: "application/json" } : {}),
+            temperature: 0.45,
+            maxOutputTokens,
+          },
+        }),
+      });
+      if (!res.ok) {
+        if ([400, 401, 403, 404].includes(res.status)) {
+          geminiCircuitOpen = true;
+        } else if (res.status === 429) {
+          // مزدحم مؤقتًا: تهدئة بدل قفل الجلسة، واحترام retry-after إن وصل
+          const retryAfter = Number(res.headers.get("retry-after") ?? 0);
+          noteGeminiSoftFail(Math.max(
+            GEMINI_429_COOLDOWN_MS,
+            Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1_000 : 0,
+          ));
+        }
+        // مفتاح مرفوض ما يتصلّح بإعادة المحاولة؛ نرجع فورًا للبديل المحلي
+        if (res.status === 401 || res.status === 403) {
+          throw new Error("مفتاح Gemini غير صالح أو مرفوض");
+        }
+        throw new Error(res.status === 429
+          ? "خدمة الكتابة مزدحمة هالمرة (429)"
+          : `تعثّر الاتصال بخدمة Gemini (${res.status})`);
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = data.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("").trim() ?? "";
+      if (!text) throw new Error("رد خدمة الكتابة وصل فارغًا");
+      // نجح الطلب: المفتاح والدائرة سليمان، فما يبقى أثر تعثّر قديم
+      geminiCooldownUntil = 0;
+      geminiSoftFails = 0;
+      return text;
+    } catch (e) {
+      if (e instanceof Error && e.name === "AbortError") {
+        // مهلة مو مفتاح مرفوض: تهدئة قصيرة، وتصير حاسمة إذا تكرّرت
+        noteGeminiSoftFail(GEMINI_TIMEOUT_COOLDOWN_MS);
+      }
+      lastError = e instanceof Error && e.name === "AbortError"
+        ? new Error("خدمة الكتابة ما ردّت ضمن 12 ثانية")
+        : e instanceof Error ? e : new Error(String(e));
+      if (/غير صالح أو مرفوض/.test(lastError.message)) break;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+  throw lastError;
 }
+
 
 function parseJsonObject(raw: string): Record<string, unknown> {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
@@ -612,6 +747,7 @@ export async function exportStandaloneBackup(): Promise<{
   filename: string;
   counts: {
     plans: number;
+    trash: number;
     pointers: number;
     holidays: number;
     annual: number;
@@ -626,11 +762,13 @@ export async function exportStandaloneBackup(): Promise<{
   const pointers = readPointers();
   const schedule = loadSchedule();
 
+  const trash = readTrash();
   const payload: StandaloneBackup = {
     app: "raad-lesson-plan",
     version: 1,
     exportedAt: new Date().toISOString(),
     plans,
+    trash,
     header,
     school,
     pointers,
@@ -679,6 +817,7 @@ export async function exportStandaloneBackup(): Promise<{
     filename: `raad-lesson-plan-backup-${day}.json`,
     counts: {
       plans: plans.length,
+      trash: trash.length,
       pointers: Object.keys(pointers).length,
       holidays: schedule.holidays.length,
       annual: annualFiles.length,
@@ -725,6 +864,26 @@ export async function importStandaloneBackup(
       !!(p as PlanRow).data &&
       typeof (p as PlanRow).data === "object",
   );
+  const hasTrashField = Array.isArray(obj.trash);
+  const incomingTrash: TrashRow[] = hasTrashField
+    ? (obj.trash as unknown[])
+        .filter((x): x is TrashRow =>
+          !!x && typeof x === "object" &&
+          !!(x as TrashRow).plan && typeof (x as TrashRow).plan === "object" &&
+          typeof (x as TrashRow).plan.grade === "number" &&
+          typeof (x as TrashRow).plan.chapter === "string" &&
+          !!(x as TrashRow).plan.data && typeof (x as TrashRow).plan.data === "object")
+        .map((x) => ({
+          plan: {
+            ...x.plan,
+            id: typeof x.plan.id === "number" && Number.isFinite(x.plan.id) && x.plan.id > 0 ? x.plan.id : 0,
+            title: typeof x.plan.title === "string" ? x.plan.title : x.plan.data.title || x.plan.chapter,
+            lessonDate: typeof x.plan.lessonDate === "string" ? x.plan.lessonDate : "",
+            updatedAt: typeof x.plan.updatedAt === "string" ? x.plan.updatedAt : new Date().toISOString(),
+          },
+          deletedAt: typeof x.deletedAt === "string" ? x.deletedAt : new Date().toISOString(),
+        }))
+    : [];
   const incomingSchool = typeof obj.school === "string" ? obj.school.trim() : "";
   const incomingHeader = normalizeHeader(obj.header, incomingSchool);
   const incomingSchedule = obj.schedule ? normalizeSchedule(obj.schedule) : null;
@@ -805,7 +964,21 @@ export async function importStandaloneBackup(
         replacedAnnual.push({ id, grade: f.grade, name: f.name, contentType: f.contentType });
       }
     }
+    // السلة: النسخة الجديدة تحمل سلتها، والقديمة بلا حقل سلة تُبقي
+    // سلة الجهاز كما هي؛ معرّفات السلة تُعاد ترقيمها عند أي تصادم
+    // مع خطط الاستبدال حتى لا يلتبس استرجاع خطة بأخرى.
+    const baseTrash = hasTrashField ? incomingTrash : readTrash();
+    let trashNextId = cleanPlans.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+    const usedReplaceIds = new Set(cleanPlans.map((p) => p.id));
+    const cleanTrash = baseTrash.map((x) => {
+      let id = x.plan.id;
+      if (!id || usedReplaceIds.has(id)) id = trashNextId++;
+      else trashNextId = Math.max(trashNextId, id + 1);
+      usedReplaceIds.add(id);
+      return { ...x, plan: { ...x.plan, id } };
+    });
     writePlans(cleanPlans);
+    writeTrash(cleanTrash);
     writePointers(incomingPointers);
     if (incomingHeader) {
       lsSet(HEADER_KEY, JSON.stringify(incomingHeader));
@@ -833,8 +1006,15 @@ export async function importStandaloneBackup(
 
   // وضع الدمج: تجنب التكرار وتقديم المؤشر للأعلى فقط
   const existingPlans = readPlans();
-  let nextId = existingPlans.reduce((m, p) => Math.max(m, p.id), 0) + 1;
-  const usedIds = new Set(existingPlans.map((p) => p.id));
+  const existingTrash = readTrash();
+  let nextId = Math.max(
+    existingPlans.reduce((m, p) => Math.max(m, p.id), 0),
+    existingTrash.reduce((m, x) => Math.max(m, x.plan.id), 0),
+  ) + 1;
+  const usedIds = new Set([
+    ...existingPlans.map((p) => p.id),
+    ...existingTrash.map((x) => x.plan.id),
+  ]);
   const sig = (p: PlanRow) =>
     JSON.stringify({
       g: p.grade,
@@ -871,6 +1051,25 @@ export async function importStandaloneBackup(
   }
   finalPlans.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   writePlans(finalPlans);
+
+  // سلة النسخة تُدمج دون تكرار: نفس بصمة خطة موجودة (حية أو
+  // بالسلة) تُتخطى، والمعرّف المتصادم يُعاد ترقيمه.
+  const trashSigs = new Set([...finalPlans.map(sig), ...existingTrash.map((x) => sig(x.plan))]);
+  const mergedTrash = [...existingTrash];
+  for (const x of incomingTrash) {
+    const s = sig(x.plan);
+    if (trashSigs.has(s)) continue;
+    trashSigs.add(s);
+    let id = x.plan.id;
+    if (!id || usedIds.has(id)) id = nextId++;
+    else nextId = Math.max(nextId, id + 1);
+    usedIds.add(id);
+    mergedTrash.push({ ...x, plan: { ...x.plan, id } });
+  }
+  if (mergedTrash.length !== existingTrash.length) {
+    mergedTrash.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+    writeTrash(mergedTrash);
+  }
 
   const existingPointers = readPointers();
   const mergedPointers: Record<string, StoredPointer> = { ...existingPointers };
@@ -958,6 +1157,7 @@ export const localApi = {
     );
     return {
       plans,
+      trash: readTrash(),
       annual,
       school,
       pointers,
@@ -995,14 +1195,21 @@ export const localApi = {
     }
 
     const prompt = `${lessonContext(args)}\n\nأعد JSON فقط بهذه المفاتيح: {"title": string (8 كلمات كحد أقصى), "specialGoal": string (20 كلمة كحد أقصى), "objectives": string[] (5 أهداف سلوكية قابلة للقياس بصيغة «أن يعرّف/يعدد/يقارن/يرسم/يوضح الطالب…» كل هدف 14 كلمة كحد أقصى ودون ترقيم)}.`;
-    const obj = parseJsonObject(await callGeminiText(prompt, key, true));
+    let obj: Record<string, unknown>;
+    try {
+      obj = parseJsonObject(await callGeminiText(prompt, key, true, 512));
+    } catch {
+      // بديل محلي كامل بلا تخزين مؤقت، حتى محاولة لاحقة بمفتاح
+      // شغّال ما ترجع لها الصياغة المحلية من الذاكرة
+      return { ...localHead(args.topics, args.chapter, args.lessonType), cached: false };
+    }
     const result = {
       title: typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : args.topics.join(" + "),
       specialGoal:
-        typeof obj.specialGoal === "string"
+        typeof obj.specialGoal === "string" && obj.specialGoal.trim()
           ? obj.specialGoal.trim()
           : localHead(args.topics, args.chapter, args.lessonType).specialGoal,
-      objectives: Array.isArray(obj.objectives)
+      objectives: Array.isArray(obj.objectives) && obj.objectives.some((x) => typeof x === "string" && x.trim())
         ? obj.objectives.filter((x): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 6)
         : localHead(args.topics, args.chapter, args.lessonType).objectives,
     };
@@ -1032,7 +1239,12 @@ export const localApi = {
     }
 
     const prompt = `${lessonContext(args)}\n\nأعد JSON فقط بهذه المفاتيح: {"evaluation": string (خمسة أسئلة قصيرة مرقمة 1- إلى 5-، كل سؤال 12 كلمة كحد أقصى بسطر واحد، تغطي المواضيع كلها وبينها تعليل أو رسم إن ناسب), "homework": string (20 كلمة كحد أقصى، محدد من الكتاب أو أسئلة الفصل)}.${args.lessonType === "امتحان" ? " الحصة امتحان: التقويم أسئلة الامتحان نفسها." : ""}`;
-    const obj = parseJsonObject(await callGeminiText(prompt, key, true));
+    let obj: Record<string, unknown>;
+    try {
+      obj = parseJsonObject(await callGeminiText(prompt, key, true, 512));
+    } catch {
+      return { ...localTail(args.topics, args.chapter, args.lessonType), cached: false };
+    }
     const fallback = localTail(args.topics, args.chapter, args.lessonType);
     const result = {
       evaluation: typeof obj.evaluation === "string" && obj.evaluation.trim() ? obj.evaluation.trim() : fallback.evaluation,
@@ -1082,7 +1294,15 @@ export const localApi = {
                   ? 48
                   : 42;
     const prompt = `${lessonContext(args)}\n\nاكتب فقرة تنفيذ الدرس ${args.count > 1 ? `للموضوع ${args.index + 1} من ${args.count} فقط: ${args.group.join("، ")} (بقية المواضيع لها فقراتها)` : `لمواضيع الدرس: ${args.group.join("، ")}`}. عنوان الموضوع وحده في سطر، ثم فقرة واحدة ${words} كلمة كحد أقصى لا تتجاوزه بصيغة المدرّس: ماذا يشرح، ماذا يرسم على السبورة أو يعرض، سؤالا مناقشة أثناء العرض، والنقطة المهمة امتحانيًا إن وُجدت. لا تنسخ نص الكتاب، ولا مقدمة ولا تقويم هنا.${args.lessonType === "عملي" ? " الحصة عملية: فحص أو شرائح مجهرية ورسم ما يراه الطالب." : ""}${args.lessonType === "امتحان" ? " الحصة امتحان: ترتيبه وتوزيع وقته ومراجعة سريعة قبله، لا شرح جديد." : ""}${args.count > 1 && args.index === args.count - 1 ? " هذه آخر فقرة: اختمها بجملة تلخيص واحدة لمواضيع اليوم." : ""}`;
-    const text = (await callGeminiText(prompt, key, false)).trim();
+    let text: string;
+    try {
+      text = (await callGeminiText(prompt, key, false, 768)).trim();
+    } catch {
+      return {
+        text: localPart(args.group, args.chapter, args.lessonType, args.index, args.count),
+        cached: false,
+      };
+    }
     setCachedValue(cacheKey, text);
     return { text, cached: false };
   },
@@ -1095,8 +1315,7 @@ export const localApi = {
     section: RegenerateSectionKey;
     current: string;
   }): Promise<{ text: string; objectives: string[] }> {
-    const key = getGeminiApiKey();
-    if (!key) {
+    const localSection = (): { text: string; objectives: string[] } => {
       if (args.section === "specialGoal") {
         return { text: localHead(args.topics, args.chapter, args.lessonType).specialGoal, objectives: [] };
       }
@@ -1120,7 +1339,9 @@ export const localApi = {
         return { text: localTail(args.topics, args.chapter, args.lessonType).evaluation, objectives: [] };
       }
       return { text: localTail(args.topics, args.chapter, args.lessonType).homework, objectives: [] };
-    }
+    };
+    const key = getGeminiApiKey();
+    if (!key) return localSection();
 
     const names: Record<RegenerateSectionKey, string> = {
       specialGoal: "الهدف الخاص",
@@ -1132,9 +1353,14 @@ export const localApi = {
       homework: "الواجب البيتي",
     };
     const prompt = `${draftPrompt(args)}\n\nأعد صياغة قسم واحد فقط هو «${names[args.section]}» بصياغة جديدة أفضل من الحالية، وأقصر منها أو باختصارها نفسه: الهدف الخاص 20 كلمة، كل هدف سلوكي 14، الوسائل 12، المقدمة 40، كل سؤال تقويم 12، الواجب 20، وتنفيذ الدرس 85 كلمة لكل موضوع، حتى تدخل الخطة كلها صفحة A4 واحدة بخط مقروء.\nالنص الحالي للقسم:\n${args.current || "(فارغ)"}\n\nأعد JSON فقط بهذه المفاتيح: {"text": string, "objectives": string[]} (إن كان القسم الأهداف السلوكية فضع القائمة في objectives دون ترقيم، وإلا اتركها فارغة).`;
-    const obj = parseJsonObject(await callGeminiText(prompt, key, true));
+    let obj: Record<string, unknown>;
+    try {
+      obj = parseJsonObject(await callGeminiText(prompt, key, true, 768));
+    } catch {
+      return localSection();
+    }
     return {
-      text: typeof obj.text === "string" ? obj.text.trim() : args.current,
+      text: typeof obj.text === "string" && obj.text.trim() ? obj.text.trim() : localSection().text,
       objectives: Array.isArray(obj.objectives)
         ? obj.objectives.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
         : [],
@@ -1154,13 +1380,17 @@ export const localApi = {
     if (args.id) {
       const idx = plans.findIndex((p) => p.id === args.id);
       if (idx >= 0) {
+        // تعديل الخطة ما يمسح نجمتها إن وصلت البيانات دون حقل المفضلة
+        const data = args.data.favorite === undefined && plans[idx]!.data.favorite
+          ? { ...args.data, favorite: true }
+          : args.data;
         plans[idx] = {
           id: args.id,
           grade: args.grade,
           chapter: args.chapter,
           title,
           lessonDate: args.lessonDate,
-          data: args.data,
+          data,
           updatedAt: now,
         };
       } else {
@@ -1177,7 +1407,10 @@ export const localApi = {
       writePlans(plans);
       return { id: args.id };
     }
-    const nextId = plans.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+    const nextId = Math.max(
+      plans.reduce((m, p) => Math.max(m, p.id), 0),
+      readTrash().reduce((m, x) => Math.max(m, x.plan.id), 0),
+    ) + 1;
     plans.unshift({
       id: nextId,
       grade: args.grade,
@@ -1228,10 +1461,52 @@ export const localApi = {
     return { ok: true, ...final };
   },
 
+  /** حذف ناعم: الخطة تروح لسلة المحذوفات كما هي (بنجمتها وبياناتها)،
+   * والمؤشرات ما تنمس. الحذف الكامل من السلة وحدها. */
   async deletePlan(args: { id: number }): Promise<{ ok: boolean }> {
-    const plans = readPlans().filter((p) => p.id !== args.id);
-    writePlans(plans);
+    const plans = readPlans();
+    const target = plans.find((p) => p.id === args.id);
+    if (!target) return { ok: true };
+    writeTrash([
+      { plan: target, deletedAt: new Date().toISOString() },
+      ...readTrash().filter((x) => x.plan.id !== args.id),
+    ]);
+    writePlans(plans.filter((p) => p.id !== args.id));
     return { ok: true };
+  },
+
+  async toggleFavorite(args: { id: number }): Promise<{ ok: boolean; favorite: boolean }> {
+    const plans = readPlans();
+    const idx = plans.findIndex((p) => p.id === args.id);
+    if (idx < 0) return { ok: false, favorite: false };
+    const favorite = !plans[idx]!.data.favorite;
+    plans[idx] = { ...plans[idx]!, data: { ...plans[idx]!.data, favorite } };
+    writePlans(plans);
+    return { ok: true, favorite };
+  },
+
+  /** استرجاع من السلة بمعرّفها، أو آخر حذف إن ما انذكر معرّف. */
+  async restorePlan(args: { id?: number } = {}): Promise<{ ok: boolean; id: number | null }> {
+    const trash = readTrash();
+    const entry = args.id ? trash.find((x) => x.plan.id === args.id) : trash[0];
+    if (!entry) return { ok: false, id: null };
+    const plans = readPlans();
+    if (!plans.some((p) => p.id === entry.plan.id)) {
+      writePlans([{ ...entry.plan, updatedAt: new Date().toISOString() }, ...plans]);
+    }
+    writeTrash(trash.filter((x) => x.plan.id !== entry.plan.id));
+    return { ok: true, id: entry.plan.id };
+  },
+
+  async deleteTrashedPlan(args: { id: number }): Promise<{ ok: boolean }> {
+    writeTrash(readTrash().filter((x) => x.plan.id !== args.id));
+    return { ok: true };
+  },
+
+  async emptyTrash(_args: Record<string, never> = {}): Promise<{ ok: boolean; removed: number }> {
+    const removed = readTrash().length;
+    writeTrash([]);
+    return { ok: true, removed };
   },
 
   async uploadAnnual(args: {
