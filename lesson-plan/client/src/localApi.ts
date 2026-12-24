@@ -10,6 +10,7 @@ import type { SheetHeader } from "./planSheet";
 import { DEFAULT_HEADER } from "./planSheet";
 
 export const PLANS_KEY = "lkht-plans-v1";
+export const TRASH_KEY = "lkht-trash-v1";
 export const HEADER_KEY = "lkht-header-v1";
 export const SCHOOL_KEY = "lkht-school-v1";
 export const POINTERS_KEY = "lkht-pointers-v1";
@@ -45,6 +46,11 @@ export type PlanRow = {
   updatedAt: string;
 };
 
+export type TrashRow = {
+  plan: PlanRow;
+  deletedAt: string;
+};
+
 export type AnnualMeta = {
   id: number;
   grade: number;
@@ -58,6 +64,7 @@ export type AnnualRow = AnnualMeta & {
 
 export type ListAllResponse = {
   plans: PlanRow[];
+  trash: TrashRow[];
   annual: AnnualRow[];
   school: string;
   pointers: Record<string, StoredPointer>;
@@ -109,6 +116,8 @@ export type StandaloneBackup = {
   version: 1;
   exportedAt: string;
   plans: PlanRow[];
+  /** سلة المحذوفات؛ اختيارية حتى النسخ الاحتياطية القديمة تُستورد كما هي */
+  trash?: TrashRow[];
   header: SheetHeader | null;
   school: string;
   pointers: Record<string, StoredPointer>;
@@ -307,6 +316,30 @@ export function buildChapterDates(
   return out;
 }
 
+/** تواريخ حصص الأسبوع القادم (يبدأ الأحد): أيام الحصص الأسبوعية
+ * المختارة داخل ذلك الأسبوع وحده، مع تخطي العطل المستثناة. */
+export function buildWeekDates(schedule: ScheduleConfig, fromIso?: string): string[] {
+  const clean = normalizeSchedule(schedule);
+  const allowed = new Set(clean.days);
+  const holidays = new Set(clean.holidays);
+  const base = fromIso && /^\d{4}-\d{2}-\d{2}$/.test(fromIso)
+    ? new Date(`${fromIso}T12:00:00`)
+    : new Date();
+  base.setHours(12, 0, 0, 0);
+  // الأحد القادم بصرامة: إن اليوم الأحد فالأسبوع القادم يبدأ بعد 7 أيام
+  const untilSunday = (7 - base.getDay()) % 7 || 7;
+  const sunday = new Date(base.getTime());
+  sunday.setDate(sunday.getDate() + untilSunday);
+  const out: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(sunday.getTime());
+    d.setDate(d.getDate() + i);
+    const iso = formatIsoLocal(d);
+    if (allowed.has(d.getDay()) && !holidays.has(iso)) out.push(iso);
+  }
+  return out;
+}
+
 /* ---------- التخزين المؤقت لأقسام التوليد ---------- */
 
 type GenCacheMap = Record<string, { v: unknown; t: number }>;
@@ -363,6 +396,30 @@ function readPlans(): PlanRow[] {
 
 function writePlans(plans: PlanRow[]): void {
   lsSet(PLANS_KEY, JSON.stringify(plans));
+}
+
+function isPlanRow(p: unknown): p is PlanRow {
+  return !!p && typeof p === "object" &&
+    typeof (p as PlanRow).id === "number" &&
+    typeof (p as PlanRow).grade === "number" &&
+    typeof (p as PlanRow).chapter === "string" &&
+    !!(p as PlanRow).data && typeof (p as PlanRow).data === "object";
+}
+
+function readTrash(): TrashRow[] {
+  const parsed = readJson<unknown>(TRASH_KEY, []);
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set<number>();
+  return parsed
+    .filter((x): x is TrashRow =>
+      !!x && typeof x === "object" && isPlanRow((x as TrashRow).plan) &&
+      typeof (x as TrashRow).deletedAt === "string")
+    .filter((x) => (seen.has(x.plan.id) ? false : (seen.add(x.plan.id), true)))
+    .sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+}
+
+function writeTrash(trash: TrashRow[]): void {
+  lsSet(TRASH_KEY, JSON.stringify(trash));
 }
 
 function readPointers(): Record<string, StoredPointer> {
@@ -690,6 +747,7 @@ export async function exportStandaloneBackup(): Promise<{
   filename: string;
   counts: {
     plans: number;
+    trash: number;
     pointers: number;
     holidays: number;
     annual: number;
@@ -704,11 +762,13 @@ export async function exportStandaloneBackup(): Promise<{
   const pointers = readPointers();
   const schedule = loadSchedule();
 
+  const trash = readTrash();
   const payload: StandaloneBackup = {
     app: "raad-lesson-plan",
     version: 1,
     exportedAt: new Date().toISOString(),
     plans,
+    trash,
     header,
     school,
     pointers,
@@ -757,6 +817,7 @@ export async function exportStandaloneBackup(): Promise<{
     filename: `raad-lesson-plan-backup-${day}.json`,
     counts: {
       plans: plans.length,
+      trash: trash.length,
       pointers: Object.keys(pointers).length,
       holidays: schedule.holidays.length,
       annual: annualFiles.length,
@@ -803,6 +864,26 @@ export async function importStandaloneBackup(
       !!(p as PlanRow).data &&
       typeof (p as PlanRow).data === "object",
   );
+  const hasTrashField = Array.isArray(obj.trash);
+  const incomingTrash: TrashRow[] = hasTrashField
+    ? (obj.trash as unknown[])
+        .filter((x): x is TrashRow =>
+          !!x && typeof x === "object" &&
+          !!(x as TrashRow).plan && typeof (x as TrashRow).plan === "object" &&
+          typeof (x as TrashRow).plan.grade === "number" &&
+          typeof (x as TrashRow).plan.chapter === "string" &&
+          !!(x as TrashRow).plan.data && typeof (x as TrashRow).plan.data === "object")
+        .map((x) => ({
+          plan: {
+            ...x.plan,
+            id: typeof x.plan.id === "number" && Number.isFinite(x.plan.id) && x.plan.id > 0 ? x.plan.id : 0,
+            title: typeof x.plan.title === "string" ? x.plan.title : x.plan.data.title || x.plan.chapter,
+            lessonDate: typeof x.plan.lessonDate === "string" ? x.plan.lessonDate : "",
+            updatedAt: typeof x.plan.updatedAt === "string" ? x.plan.updatedAt : new Date().toISOString(),
+          },
+          deletedAt: typeof x.deletedAt === "string" ? x.deletedAt : new Date().toISOString(),
+        }))
+    : [];
   const incomingSchool = typeof obj.school === "string" ? obj.school.trim() : "";
   const incomingHeader = normalizeHeader(obj.header, incomingSchool);
   const incomingSchedule = obj.schedule ? normalizeSchedule(obj.schedule) : null;
@@ -883,7 +964,21 @@ export async function importStandaloneBackup(
         replacedAnnual.push({ id, grade: f.grade, name: f.name, contentType: f.contentType });
       }
     }
+    // السلة: النسخة الجديدة تحمل سلتها، والقديمة بلا حقل سلة تُبقي
+    // سلة الجهاز كما هي؛ معرّفات السلة تُعاد ترقيمها عند أي تصادم
+    // مع خطط الاستبدال حتى لا يلتبس استرجاع خطة بأخرى.
+    const baseTrash = hasTrashField ? incomingTrash : readTrash();
+    let trashNextId = cleanPlans.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+    const usedReplaceIds = new Set(cleanPlans.map((p) => p.id));
+    const cleanTrash = baseTrash.map((x) => {
+      let id = x.plan.id;
+      if (!id || usedReplaceIds.has(id)) id = trashNextId++;
+      else trashNextId = Math.max(trashNextId, id + 1);
+      usedReplaceIds.add(id);
+      return { ...x, plan: { ...x.plan, id } };
+    });
     writePlans(cleanPlans);
+    writeTrash(cleanTrash);
     writePointers(incomingPointers);
     if (incomingHeader) {
       lsSet(HEADER_KEY, JSON.stringify(incomingHeader));
@@ -911,8 +1006,15 @@ export async function importStandaloneBackup(
 
   // وضع الدمج: تجنب التكرار وتقديم المؤشر للأعلى فقط
   const existingPlans = readPlans();
-  let nextId = existingPlans.reduce((m, p) => Math.max(m, p.id), 0) + 1;
-  const usedIds = new Set(existingPlans.map((p) => p.id));
+  const existingTrash = readTrash();
+  let nextId = Math.max(
+    existingPlans.reduce((m, p) => Math.max(m, p.id), 0),
+    existingTrash.reduce((m, x) => Math.max(m, x.plan.id), 0),
+  ) + 1;
+  const usedIds = new Set([
+    ...existingPlans.map((p) => p.id),
+    ...existingTrash.map((x) => x.plan.id),
+  ]);
   const sig = (p: PlanRow) =>
     JSON.stringify({
       g: p.grade,
@@ -949,6 +1051,25 @@ export async function importStandaloneBackup(
   }
   finalPlans.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   writePlans(finalPlans);
+
+  // سلة النسخة تُدمج دون تكرار: نفس بصمة خطة موجودة (حية أو
+  // بالسلة) تُتخطى، والمعرّف المتصادم يُعاد ترقيمه.
+  const trashSigs = new Set([...finalPlans.map(sig), ...existingTrash.map((x) => sig(x.plan))]);
+  const mergedTrash = [...existingTrash];
+  for (const x of incomingTrash) {
+    const s = sig(x.plan);
+    if (trashSigs.has(s)) continue;
+    trashSigs.add(s);
+    let id = x.plan.id;
+    if (!id || usedIds.has(id)) id = nextId++;
+    else nextId = Math.max(nextId, id + 1);
+    usedIds.add(id);
+    mergedTrash.push({ ...x, plan: { ...x.plan, id } });
+  }
+  if (mergedTrash.length !== existingTrash.length) {
+    mergedTrash.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+    writeTrash(mergedTrash);
+  }
 
   const existingPointers = readPointers();
   const mergedPointers: Record<string, StoredPointer> = { ...existingPointers };
@@ -1036,6 +1157,7 @@ export const localApi = {
     );
     return {
       plans,
+      trash: readTrash(),
       annual,
       school,
       pointers,
@@ -1258,13 +1380,17 @@ export const localApi = {
     if (args.id) {
       const idx = plans.findIndex((p) => p.id === args.id);
       if (idx >= 0) {
+        // تعديل الخطة ما يمسح نجمتها إن وصلت البيانات دون حقل المفضلة
+        const data = args.data.favorite === undefined && plans[idx]!.data.favorite
+          ? { ...args.data, favorite: true }
+          : args.data;
         plans[idx] = {
           id: args.id,
           grade: args.grade,
           chapter: args.chapter,
           title,
           lessonDate: args.lessonDate,
-          data: args.data,
+          data,
           updatedAt: now,
         };
       } else {
@@ -1281,7 +1407,10 @@ export const localApi = {
       writePlans(plans);
       return { id: args.id };
     }
-    const nextId = plans.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+    const nextId = Math.max(
+      plans.reduce((m, p) => Math.max(m, p.id), 0),
+      readTrash().reduce((m, x) => Math.max(m, x.plan.id), 0),
+    ) + 1;
     plans.unshift({
       id: nextId,
       grade: args.grade,
@@ -1332,10 +1461,52 @@ export const localApi = {
     return { ok: true, ...final };
   },
 
+  /** حذف ناعم: الخطة تروح لسلة المحذوفات كما هي (بنجمتها وبياناتها)،
+   * والمؤشرات ما تنمس. الحذف الكامل من السلة وحدها. */
   async deletePlan(args: { id: number }): Promise<{ ok: boolean }> {
-    const plans = readPlans().filter((p) => p.id !== args.id);
-    writePlans(plans);
+    const plans = readPlans();
+    const target = plans.find((p) => p.id === args.id);
+    if (!target) return { ok: true };
+    writeTrash([
+      { plan: target, deletedAt: new Date().toISOString() },
+      ...readTrash().filter((x) => x.plan.id !== args.id),
+    ]);
+    writePlans(plans.filter((p) => p.id !== args.id));
     return { ok: true };
+  },
+
+  async toggleFavorite(args: { id: number }): Promise<{ ok: boolean; favorite: boolean }> {
+    const plans = readPlans();
+    const idx = plans.findIndex((p) => p.id === args.id);
+    if (idx < 0) return { ok: false, favorite: false };
+    const favorite = !plans[idx]!.data.favorite;
+    plans[idx] = { ...plans[idx]!, data: { ...plans[idx]!.data, favorite } };
+    writePlans(plans);
+    return { ok: true, favorite };
+  },
+
+  /** استرجاع من السلة بمعرّفها، أو آخر حذف إن ما انذكر معرّف. */
+  async restorePlan(args: { id?: number } = {}): Promise<{ ok: boolean; id: number | null }> {
+    const trash = readTrash();
+    const entry = args.id ? trash.find((x) => x.plan.id === args.id) : trash[0];
+    if (!entry) return { ok: false, id: null };
+    const plans = readPlans();
+    if (!plans.some((p) => p.id === entry.plan.id)) {
+      writePlans([{ ...entry.plan, updatedAt: new Date().toISOString() }, ...plans]);
+    }
+    writeTrash(trash.filter((x) => x.plan.id !== entry.plan.id));
+    return { ok: true, id: entry.plan.id };
+  },
+
+  async deleteTrashedPlan(args: { id: number }): Promise<{ ok: boolean }> {
+    writeTrash(readTrash().filter((x) => x.plan.id !== args.id));
+    return { ok: true };
+  },
+
+  async emptyTrash(_args: Record<string, never> = {}): Promise<{ ok: boolean; removed: number }> {
+    const removed = readTrash().length;
+    writeTrash([]);
+    return { ok: true, removed };
   },
 
   async uploadAnnual(args: {

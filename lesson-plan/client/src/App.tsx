@@ -3,12 +3,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ACTION_FIELDS as FIELDS, SafeAreaTopScrim, fileToBase64 } from "./sdkShim";
 import {
 ArrowDown, ArrowRight, ArrowUp, CalendarDays, Check, ChevronDown, Copy, Download, ExternalLink, Eye, FileText, GripVertical, Image as ImageIcon, Layers,
-ChevronLeft, ChevronRight, Loader2, Maximize, MessageCircle, Pencil, Plus, Printer, RefreshCw, Save, Send, Share2, Sparkles, Trash2, Type, Upload, X, ZoomIn, ZoomOut,
+ChevronLeft, ChevronRight, Loader2, Maximize, MessageCircle, Pencil, Plus, Printer, RefreshCw, RotateCcw, Save, Send, Share2, Sparkles, Star, Trash2, Type, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import {
-  api, buildChapterDates, exportStandaloneBackup, getGeminiApiKey, importStandaloneBackup,
+  api, buildChapterDates, buildWeekDates, exportStandaloneBackup, getGeminiApiKey, importStandaloneBackup,
   loadSchedule, saveSchedule, setGeminiApiKey,
-  type ScheduleConfig,
+  type ScheduleConfig, type TrashRow,
 } from "./api";
 import { loadPdfJs, warmPdfJs, type PdfDoc } from "./pdfLite";
 import {
@@ -51,7 +51,7 @@ type Session = {
   mode: "edit" | "preview"; grade: number; chapter: string; topics: string[];
   lessonType: string; date: string; lessonNo: string; section: string;
   count: number; manual: boolean; customTopics: string[];
-  chapterMode?: boolean; perPlan?: number; chapterScope?: "all" | "rest";
+  chapterMode?: boolean; weekMode?: boolean; perPlan?: number; chapterScope?: "all" | "rest";
 };
 /** الممرّر الفعلي قد يكون النافذة أو حاوية الإطار، فنقرأ ونضبط الاثنين. */
 function scrollEls(): Element[] {
@@ -281,6 +281,9 @@ type BatchJob = {
   sections?: Record<string, number>;
   /** آخر فشل بتقديم المؤشر، يبين برسالة النهاية وما يندفن */
   pointerError?: string;
+  /** خطة أسبوع بدل فصل كامل: نفس محرك التوليد والحفظ والمؤشر */
+  kind?: "chapter" | "week";
+  label?: string;
 };
 const BATCH_KEY = "lkht-batch-v1";
 /** أين انحفظت مهمة الفصل فعلًا: local يبقى بعد إغلاق التبويب،
@@ -627,6 +630,7 @@ export function App() {
   const genId = useRef(0);
   const [gen, setGen] = useState<GenState | null>(restored?.gen ?? null);
   const [chapterMode, setChapterMode] = useState(restored?.chapterMode ?? false);
+  const [weekMode, setWeekMode] = useState(restored?.weekMode ?? false);
   const [perPlan, setPerPlan] = useState(restored?.perPlan ?? 2);
   const [chapterScope, setChapterScope] = useState<"all" | "rest">(restored?.chapterScope ?? "all");
   // خط البرنامج والورقة (v1.9.0): محفوظ على الجهاز، وتبديله
@@ -709,11 +713,11 @@ export function App() {
   useEffect(() => {
     sessionRef.current = JSON.stringify({
       view, plan, gen, mode, grade, chapter, topics, lessonType, date,
-      lessonNo, section, count, manual, customTopics, chapterMode, perPlan, chapterScope,
+      lessonNo, section, count, manual, customTopics, chapterMode, weekMode, perPlan, chapterScope,
     } satisfies Session);
     const t = setTimeout(() => storeSet(SESSION_KEY, sessionRef.current), 250);
     return () => clearTimeout(t);
-  }, [view, plan, gen, mode, grade, chapter, topics, lessonType, date, lessonNo, section, count, manual, customTopics, chapterMode, perPlan, chapterScope]);
+  }, [view, plan, gen, mode, grade, chapter, topics, lessonType, date, lessonNo, section, count, manual, customTopics, chapterMode, weekMode, perPlan, chapterScope]);
   useEffect(() => {
     const flush = () => { if (sessionRef.current) storeSet(SESSION_KEY, sessionRef.current); };
     window.addEventListener("pagehide", flush);
@@ -1041,7 +1045,9 @@ export function App() {
       const text = plans.map((pl, i) => `===== الخطة ${i + 1} من ${plans.length} =====\n${planToText(pl, header.school)}`).join("\n\n");
       const full = ordered.length === job.groups.length;
       setBatchFile(await readyFile(blob,
-        `خطة فصل ${job.chapter} ${full ? "كاملة" : "المكتملة منها"} - ${CURRICULUM[job.grade]!.label} - ${pages} صفحات.pdf`,
+        job.kind === "week"
+          ? `${job.label ?? `خطة أسبوع ${job.chapter}`} - ${CURRICULUM[job.grade]!.label} - ${pages} صفحات.pdf`
+          : `خطة فصل ${job.chapter} ${full ? "كاملة" : "المكتملة منها"} - ${CURRICULUM[job.grade]!.label} - ${pages} صفحات.pdf`,
         intent, "pdf", text, pages,
         ordered.map(({ p }, i) => (pageCounts[i] ?? 1) > 1 ? `${p.title} (${pageCounts[i]} صفحات دون قص)` : p.title), t0));
       setBatchMsg("");
@@ -1068,7 +1074,7 @@ export function App() {
       sections: Object.fromEntries(Object.entries(start.sections ?? {}).filter(([i]) => start.planIds[Number(i)])) };
     const commit = (patch: Partial<BatchJob>) => { job = { ...job, ...patch }; setBatch(job); };
     setBatch(job); setBatchMsg(""); setBatchFile(null);
-    logEvent(`بدء فصل كامل: ${job.groups.length} خطط بمسبح أقسام`);
+      logEvent(`بدء ${job.kind === "week" ? "خطة أسبوع" : "فصل كامل"}: ${job.groups.length} خطط بمسبح أقسام`);
     type Draft = { head?: { title: string; specialGoal: string; objectives: string[] };
       tail?: { evaluation: string; homework: string }; parts: (string | null)[]; left: number; stopped: boolean };
     const drafts = new Map<number, Draft>();
@@ -1094,7 +1100,7 @@ export function App() {
         presentation: d.parts.filter(Boolean).join("\n"),
         evaluation: d.tail.evaluation, homework: d.tail.homework,
         batchId: job.id,
-        batchName: `فصل ${job.chapter} ${job.startIndex ? `من الموضوع ${job.startIndex + 1}` : "كامل"} — ${job.perPlan === 1 ? "موضوع" : job.perPlan === 2 ? "موضوعان" : `${job.perPlan} مواضيع`} بكل خطة`,
+        batchName: job.label ?? `فصل ${job.chapter} ${job.startIndex ? `من الموضوع ${job.startIndex + 1}` : "كامل"} — ${job.perPlan === 1 ? "موضوع" : job.perPlan === 2 ? "موضوعان" : `${job.perPlan} مواضيع`} بكل خطة`,
         batchIndex: i, batchTotal: job.groups.length,
       };
       // الحفظ والمؤشر بسلسلة وحدة حتى لا تتسابق خطتان اكتملتا معًا
@@ -1193,7 +1199,7 @@ export function App() {
       ? ` تنبيه: الخطط محفوظة، بس مؤشر مواضيع الفصل ما تقدّم (${job.pointerError})، فخطة اليوم التالية قد تعيد مواضيع انغطت. الاستئناف أو أزرار المؤشر يصلّحانه.`
       : "";
     if (done === job.groups.length) {
-      setBatchMsg(`اكتمل الفصل بـ${secs} ثانية: ${plansLabel(done)} انحفظت بـ«خططي» مجموعة واحدة. دا أجهّز ملف PDF واحدًا جاهزًا للسحب…${pointerWarning}`);
+      setBatchMsg(`${job.kind === "week" ? "اكتملت خطة الأسبوع" : "اكتمل الفصل"} بـ${secs} ثانية: ${plansLabel(done)} انحفظت بـ«خططي» مجموعة واحدة. دا أجهّز ملف PDF واحدًا جاهزًا للسحب…${pointerWarning}`);
       await buildBatchPdf(job);
       // تجهيز الملف يصفّر الرسالة، فتنبيه المؤشر يرجع بعدها
       if (pointerWarning) setBatchMsg((v) => `${v}${pointerWarning}`.trim());
@@ -1226,6 +1232,37 @@ export function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  /** خطة أسبوع: حصص الأسبوع القادم (يبدأ الأحد) بأيام الحصص
+   * الأسبوعية والعطل المستثناة، من مؤشر الفصل المختار الحالي
+   * وبنفس عدد مواضيع الخطة، وبنفس محرك توليد الفصل وحفظه
+   * وتقديم مؤشره — فلا تتكرر مواضيع انغطت. */
+  const startWeek = () => {
+    if (batchRunning.current) return;
+    const dates = buildWeekDates(schedule);
+    const groups = chunkTopics(chapterTopics.slice(ptr), perPlan).slice(0, dates.length);
+    if (!dates.length) {
+      setNotice("ما في أيام حصص بالأسبوع القادم بعد استثناء العطل. عدّل أيام الحصص أو العطل وجرّب مرة ثانية.");
+      return;
+    }
+    if (!groups.length) {
+      setNotice(`انتهى فصل «${chapter}» — ما بقى مواضيع لخطة الأسبوع. اختر الفصل التالي من فوق.`);
+      return;
+    }
+    const usedDates = dates.slice(0, groups.length);
+    const job: BatchJob = {
+      id: `wk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, grade, chapter, perPlan,
+      startIndex: ptr, initialPtr: ptr, topics: chapterTopics, lessonType, lessonNo, section,
+      school: header.school, groups, dates: usedDates,
+      planIds: groups.map(() => null), titles: groups.map(() => ""),
+      failed: [], running: true, stopping: false, current: null, createdAt: Date.now(),
+      kind: "week",
+      label: `خطة أسبوع ${chapter} — ${fmtDate(usedDates[0]!)} إلى ${fmtDate(usedDates[usedDates.length - 1]!)}`,
+    };
+    setNotice("");
+    void runBatch(job);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const copyPlan = useMutation({
     mutationFn: (p: SavedPlan) =>
       api.savePlan({ id: null, grade: p.grade, chapter: p.chapter, lessonDate: p.lessonDate,
@@ -1235,8 +1272,40 @@ export function App() {
   });
   const deletePlan = useMutation({
     mutationFn: (id: number) => api.deletePlan({ id }),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["all"] }); },
+    onSuccess: () => {
+      setNotice("راحت الخطة لسلة المحذوفات — تكدر تسترجعها من آخر «خططي» أو بزر «استرجاع آخر حذف».");
+      void qc.invalidateQueries({ queryKey: ["all"] });
+    },
     onError: () => setNotice("ما انحذفت الخطة، جرّب مرة ثانية."),
+  });
+  const toggleFavorite = useMutation({
+    mutationFn: (id: number) => api.toggleFavorite({ id }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["all"] }); },
+    onError: () => setNotice("ما تبدّلت المفضلة، جرّب مرة ثانية."),
+  });
+  const restorePlan = useMutation({
+    mutationFn: (id?: number) => api.restorePlan(id ? { id } : {}),
+    onSuccess: (r) => {
+      setNotice(r.ok ? "استرجعت الخطة من السلة ورجعت لـ«خططي» ✓" : "السلة فارغة، ما في حذف يسترجع.");
+      void qc.invalidateQueries({ queryKey: ["all"] });
+    },
+    onError: () => setNotice("ما استرجعت الخطة، جرّب مرة ثانية."),
+  });
+  const deleteTrashedPlan = useMutation({
+    mutationFn: (id: number) => api.deleteTrashedPlan({ id }),
+    onSuccess: () => {
+      setNotice("انحذفت الخطة من السلة حذفًا كاملًا نهائيًا.");
+      void qc.invalidateQueries({ queryKey: ["all"] });
+    },
+    onError: () => setNotice("ما انحذفت الخطة من السلة، جرّب مرة ثانية."),
+  });
+  const emptyTrash = useMutation({
+    mutationFn: () => api.emptyTrash({}),
+    onSuccess: (r) => {
+      setNotice(`انفرغت سلة المحذوفات (${r.removed} ${r.removed === 1 ? "خطة" : "خطط"}) حذفًا كاملًا نهائيًا.`);
+      void qc.invalidateQueries({ queryKey: ["all"] });
+    },
+    onError: () => setNotice("ما انفرغت السلة، جرّب مرة ثانية."),
   });
 
   const nextPlan = (p: Plan) => {
@@ -1263,7 +1332,7 @@ export function App() {
         .map((x) => ({ id: x.id, grade: x.grade, chapter: x.chapter, date: x.lessonDate, data: x.data }));
       if (!plans.length) { setBatchMsg("ما في خطة محفوظة بعد حتى تنعاين."); return; }
       setGroupPreview({
-        name: `فصل ${job.chapter} ${job.startIndex ? `من الموضوع ${job.startIndex + 1}` : "كامل"} — ${CURRICULUM[job.grade]?.label ?? ""}`,
+        name: job.label ?? `فصل ${job.chapter} ${job.startIndex ? `من الموضوع ${job.startIndex + 1}` : "كامل"} — ${CURRICULUM[job.grade]?.label ?? ""}`,
         plans, index: 0,
       });
     } catch {
@@ -1289,13 +1358,13 @@ export function App() {
           <Layers size={20} className="mt-0.5 shrink-0 text-[#c6e265]" />
           <div className="min-w-0 flex-1">
             <p className="text-[15px] font-bold leading-snug">
-              فصل {batch.chapter} {batch.startIndex ? `من الموضوع ${batch.startIndex + 1}` : "كامل"} — {CURRICULUM[batch.grade]?.label}
+              {batch.label ?? `فصل ${batch.chapter} ${batch.startIndex ? `من الموضوع ${batch.startIndex + 1}` : "كامل"}`} — {CURRICULUM[batch.grade]?.label}
             </p>
             <p role="status" className="mt-0.5 text-[13px] leading-relaxed text-white/75">
               {batch.running
                 ? `الخطط تتنكتب معًا${batchElapsed > 0 ? ` · ${batchElapsed} ثانية` : ""}… وصل ${sectionsDone} من ${sectionsTotal} قسمًا وانحفظت ${done} من ${total} خطط. كل خطة تنحفظ لحظة اكتمالها وتكدر تعاينها وتسحبها دون انتظار البقية.`
                 : complete
-                  ? `اكتملت ${plansLabel(total)} وانحفظت بـ«خططي» مجموعة واحدة باسم الفصل.`
+                  ? `اكتملت ${plansLabel(total)} وانحفظت بـ«خططي» مجموعة واحدة${batch.kind === "week" ? " باسم خطة الأسبوع" : " باسم الفصل"}.`
                   : `واقفة على ${done} من ${total} محفوظة. اللي اكتمل ما يضيع، والاستئناف يكمل الناقص فقط.`}
             </p>
           </div>
@@ -1367,7 +1436,7 @@ export function App() {
                 <button type="button" disabled={!!batchPdfBusy} onClick={() => void buildBatchPdf(batch)}
                   className={`${complete ? "col-span-2 min-h-[54px] bg-white text-[#0b3b39]" : "min-h-[50px] bg-white/15 text-white"} inline-flex items-center justify-center gap-2 rounded-xl px-3 py-3 text-[15px] font-bold disabled:opacity-40`}>
                   {batchPdfBusy === "save" ? <Loader2 size={17} className="animate-spin" /> : <FileText size={17} />}
-                  {complete ? `سحب PDF الفصل كاملًا (${sheetsLabel(total)})` : `PDF بالمكتمل (${done})`}
+                  {complete ? `سحب PDF ${batch.kind === "week" ? "الأسبوع" : "الفصل"} كاملًا (${sheetsLabel(total)})` : `PDF بالمكتمل (${done})`}
                 </button>
               )}
               {complete && (
@@ -1474,7 +1543,7 @@ export function App() {
             <div className="grid gap-2.5" role="group" aria-label="خطة فصل كاملة أو خطة يوم واحد">
               <button type="button" aria-pressed={chapterMode}
                 onClick={() => {
-                  setChapterMode(true);
+                  setChapterMode(true); setWeekMode(false);
                   requestAnimationFrame(() => document.getElementById("plan-steps")?.scrollIntoView({ behavior: "smooth", block: "start" }));
                 }}
                 className={`flex items-center gap-3 rounded-[24px] bg-[#c6e265] px-4 py-4 text-right text-[#0b3b39] shadow-[0_12px_28px_-12px_rgba(120,150,40,0.9)] ${chapterMode ? "ring-2 ring-[#0b3b39] ring-offset-2 ring-offset-[var(--bg)]" : ""}`}>
@@ -1483,9 +1552,22 @@ export function App() {
                   <span className="block text-lg font-bold leading-snug">خطة فصل كاملة</span>
                   <span className="mt-0.5 block text-[13px] font-medium leading-snug text-[#0b3b39]/75">اختر الفصل وكل كم موضوع خطة، ويولّد خطط الفصل كلها PDF واحد</span>
                 </span>
-                {chapterMode && <span aria-hidden className="shrink-0 rounded-full bg-[#0b3b39] px-2.5 py-1 text-[11px] font-bold text-[#c6e265]">مختارة</span>}
+                {chapterMode && !weekMode && <span aria-hidden className="shrink-0 rounded-full bg-[#0b3b39] px-2.5 py-1 text-[11px] font-bold text-[#c6e265]">مختارة</span>}
               </button>
-              <button type="button" aria-pressed={!chapterMode} onClick={() => setChapterMode(false)}
+              <button type="button" aria-pressed={chapterMode && weekMode}
+                onClick={() => {
+                  setChapterMode(true); setWeekMode(true);
+                  requestAnimationFrame(() => document.getElementById("plan-steps")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+                }}
+                className={`flex items-center gap-3 rounded-[24px] border border-[#8fb84a]/70 bg-[#c6e265]/25 px-4 py-3 text-right ${chapterMode && weekMode ? "ring-2 ring-[#0b3b39] ring-offset-2 ring-offset-[var(--bg)]" : ""}`}>
+                <span aria-hidden className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-[#0b3b39] text-[#c6e265]"><CalendarDays size={20} /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-base font-bold leading-snug">خطة أسبوع</span>
+                  <span className="block text-[13px] leading-snug text-[var(--dim)]">حصص الأسبوع القادم بأيام جدولك، من حيث وصل مؤشر الفصل</span>
+                </span>
+                {chapterMode && weekMode && <span aria-hidden className="shrink-0 rounded-full bg-[#0b3b39] px-2.5 py-1 text-[11px] font-bold text-[#c6e265]">مختارة</span>}
+              </button>
+              <button type="button" aria-pressed={!chapterMode} onClick={() => { setChapterMode(false); setWeekMode(false); }}
                 className={`flex items-center gap-3 rounded-[24px] border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-right ${!chapterMode ? "ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg)]" : ""}`}>
                 <span aria-hidden className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-[var(--bg)] text-[var(--accent)]"><FileText size={20} /></span>
                 <span className="min-w-0 flex-1">
@@ -1591,10 +1673,13 @@ export function App() {
             })()}
 
             {chapterMode ? (() => {
-              const startIndex = chapterScope === "rest" ? ptr : 0;
-              const scopeTopics = chapterTopics.slice(startIndex);
+              const weekDates = buildWeekDates(schedule);
+              const startIndex = weekMode ? ptr : chapterScope === "rest" ? ptr : 0;
+              const scopeTopics = weekMode
+                ? chapterTopics.slice(ptr, ptr + weekDates.length * perPlan)
+                : chapterTopics.slice(startIndex);
               const groups = chunkTopics(scopeTopics, perPlan);
-              const chapterDates = buildChapterDates(date, groups.length, schedule);
+              const chapterDates = weekMode ? weekDates.slice(0, groups.length) : buildChapterDates(date, groups.length, schedule);
               const dayNames = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
               const toggleDay = (dayIdx: number) => {
                 const exists = schedule.days.includes(dayIdx);
@@ -1612,7 +1697,7 @@ export function App() {
               const runningBatch = !!batch?.running;
               return (
                 <div>
-                  <Step n="٣" title="تقسيم الفصل" />
+                  <Step n="٣" title={weekMode ? "حصص الأسبوع القادم" : "تقسيم الفصل"} />
                   <div className="rounded-[22px] bg-[#0b3b39] p-4 text-white">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-sm font-bold">كم موضوع بكل خطة؟</span>
@@ -1623,7 +1708,7 @@ export function App() {
                         ))}
                       </div>
                     </div>
-                    {ptr > 0 && (
+                    {!weekMode && ptr > 0 && (
                       <div className="mt-3 grid grid-cols-2 gap-1 rounded-2xl bg-white/10 p-1" role="group" aria-label="الفصل كله أو الباقي منه">
                         <button type="button" aria-pressed={chapterScope === "all"} onClick={() => setChapterScope("all")}
                           className={`rounded-xl px-2 py-2.5 text-[13px] font-bold ${chapterScope === "all" ? "bg-[#c6e265] text-[#0b3b39]" : "text-white/75"}`}>
@@ -1636,10 +1721,17 @@ export function App() {
                       </div>
                     )}
                     <p role="status" className="mt-3 text-[15px] font-bold">
-                      {scopeTopics.length
-                        ? `${scopeTopics.length} ${scopeTopics.length === 1 ? "موضوع" : "مواضيع"} ÷ ${perPlan} بكل خطة = ${plansLabel(groups.length)}${groups.length && groups[groups.length - 1]!.length < perPlan ? ` (آخرها ${groups[groups.length - 1]!.length === 1 ? "موضوع واحد" : `${groups[groups.length - 1]!.length} مواضيع`})` : ""}`
-                        : "ما بقى مواضيع بهذا الفصل — اختر «الفصل كله من البداية»."}
+                      {weekMode
+                        ? groups.length
+                          ? `الأسبوع القادم: ${plansLabel(groups.length)} (${weekDates.length} ${weekDates.length === 1 ? "حصة" : "حصص"} بأيام جدولك) من الموضوع ${ptr + 1} بفصل ${chapter}`
+                          : !weekDates.length
+                            ? "ما في أيام حصص بالأسبوع القادم بعد استثناء العطل — عدّل أيام الحصص أو العطل جوّه."
+                            : `انتهى فصل «${chapter}» — ما بقى مواضيع لخطة الأسبوع، اختر الفصل التالي من فوق.`
+                        : scopeTopics.length
+                          ? `${scopeTopics.length} ${scopeTopics.length === 1 ? "موضوع" : "مواضيع"} ÷ ${perPlan} بكل خطة = ${plansLabel(groups.length)}${groups.length && groups[groups.length - 1]!.length < perPlan ? ` (آخرها ${groups[groups.length - 1]!.length === 1 ? "موضوع واحد" : `${groups[groups.length - 1]!.length} مواضيع`})` : ""}`
+                          : "ما بقى مواضيع بهذا الفصل — اختر «الفصل كله من البداية»."}
                     </p>
+                    {!weekMode && (
                     <label className="mt-3 block text-[13px] font-bold text-white/85">
                       تاريخ أول خطة — ينعدّل، قديم أو جديد
                       <span className="mt-1.5 flex items-center gap-2">
@@ -1648,6 +1740,7 @@ export function App() {
                         <span className="shrink-0 rounded-full bg-[#c6e265]/20 px-3 py-2 text-[13px] font-bold text-[#c6e265]">{weekday(date)}</span>
                       </span>
                     </label>
+                    )}
                     <div className="mt-3 rounded-2xl bg-white/8 p-3">
                       <p className="text-[12px] font-bold text-white/90">أيام الحصص الأسبوعية (تتوزع التواريخ تلقائيًا):</p>
                       <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="أيام الحصص الأسبوعية">
@@ -1746,13 +1839,13 @@ export function App() {
                       </label>
                     </div>
                   </details>
-                  <button type="button" disabled={!groups.length || runningBatch} onClick={startChapter}
+                  <button type="button" disabled={!groups.length || runningBatch} onClick={weekMode ? startWeek : startChapter}
                     className="mt-4 flex min-h-[62px] w-full items-center justify-center gap-2 rounded-[20px] bg-[#c6e265] px-4 text-[16px] font-bold text-[#0b3b39] shadow-[0_14px_30px_-12px_rgba(120,150,40,0.9)] transition-transform active:scale-[0.99] disabled:opacity-35 disabled:shadow-none">
                     <Sparkles size={19} className="shrink-0" />
-                    {runningBatch ? "فصل دا ينولد هسه فوگ…" : groups.length ? `ولّد ${plansLabel(groups.length)} الفصل وجهّز PDF واحدًا` : "ما في مواضيع"}
+                    {runningBatch ? "خطط دا تنولد هسه فوگ…" : groups.length ? (weekMode ? `ولّد خطة أسبوع (${plansLabel(groups.length)}) وجهّز PDF واحدًا` : `ولّد ${plansLabel(groups.length)} الفصل وجهّز PDF واحدًا`) : "ما في مواضيع"}
                   </button>
                   <p className="mt-2 text-center text-xs leading-relaxed text-[var(--dim)]">
-                    تنكتب خطة خطة، وكل وحدة تنحفظ بـ«خططي» فور اكتمالها ضمن مجموعة الفصل — تقريبًا نصف دقيقة للخطة،
+                    تنكتب خطة خطة، وكل وحدة تنحفظ بـ«خططي» فور اكتمالها ضمن مجموعة {weekMode ? "خطة الأسبوع" : "الفصل"} — تقريبًا نصف دقيقة للخطة،
                     وتكدر توقف أو تطلع وترجع؛ الاستئناف يكمل الناقص فقط. من تخلص، ملف PDF واحد يجهز للسحب مباشرة.
                   </p>
                 </div>
@@ -1902,12 +1995,18 @@ export function App() {
         {view === "saved" && (
           <SavedPlans
             plans={all.data?.plans ?? []}
+            trash={all.data?.trash ?? []}
             header={header}
             fontId={fontId}
             loading={all.isPending}
             onOpen={(pl) => { setGen(null); openPlan({ id: pl.id, grade: pl.grade, chapter: pl.chapter, date: pl.lessonDate, data: pl.data }); }}
             onCopy={(pl) => copyPlan.mutate(pl)}
             onDelete={(id) => deletePlan.mutate(id)}
+            onToggleFavorite={(id) => toggleFavorite.mutate(id)}
+            onRestore={(id) => restorePlan.mutate(id)}
+            onRestoreLast={() => restorePlan.mutate(undefined)}
+            onDeleteForever={(id) => deleteTrashedPlan.mutate(id)}
+            onEmptyTrash={() => emptyTrash.mutate()}
             onPreviewGroup={(name, list) => setGroupPreview({
               name, index: 0,
               plans: list.map((x) => ({ id: x.id, grade: x.grade, chapter: x.chapter, date: x.lessonDate, data: x.data })),
@@ -2005,7 +2104,7 @@ export function App() {
                       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
                       setBackupKind("ok");
                       setBackupMsg(
-                        `انصدّرت النسخة الاحتياطية (${counts.plans} خطة، ${counts.pointers} مؤشر، ${counts.holidays} عطلة${counts.annual ? `، ${counts.annual} ملف سنوي` : ""})${counts.annualSkipped > 0 ? ` (تُرك ${counts.annualSkipped} ملف سنوي كبير لتجاوز حد 50 ميغابايت)` : ""} بلا أي مفاتيح سرية ✓`,
+                        `انصدّرت النسخة الاحتياطية (${counts.plans} خطة${counts.trash ? `، ${counts.trash} بالسلة` : ""}، ${counts.pointers} مؤشر، ${counts.holidays} عطلة${counts.annual ? `، ${counts.annual} ملف سنوي` : ""})${counts.annualSkipped > 0 ? ` (تُرك ${counts.annualSkipped} ملف سنوي كبير لتجاوز حد 50 ميغابايت)` : ""} بلا أي مفاتيح سرية ✓`,
                       );
                     } catch {
                       setBackupKind("err");
@@ -2192,12 +2291,20 @@ type SavedPlan = { id: number; grade: number; chapter: string; title: string; le
  * تحديد متعدد (أو كل ما بين خطتين)، ترتيب الصفحات بالأسهم، ثم ملف
  * واحد يُشارك لواتساب أو تيليغرام أو يُنزَّل.
  */
-function SavedPlans({ plans, header, fontId, loading, onOpen, onCopy, onDelete, onPreviewGroup }: {
-  plans: SavedPlan[]; header: SheetHeader; fontId: FontId; loading: boolean;
+function SavedPlans({ plans: allPlans, trash, header, fontId, loading, onOpen, onCopy, onDelete, onToggleFavorite, onRestore, onRestoreLast, onDeleteForever, onEmptyTrash, onPreviewGroup }: {
+  plans: SavedPlan[]; trash: TrashRow[]; header: SheetHeader; fontId: FontId; loading: boolean;
   onOpen: (p: SavedPlan) => void; onCopy: (p: SavedPlan) => void; onDelete: (id: number) => void;
+  onToggleFavorite: (id: number) => void; onRestore: (id: number) => void; onRestoreLast: () => void;
+  onDeleteForever: (id: number) => void; onEmptyTrash: () => void;
   onPreviewGroup: (name: string, list: SavedPlan[]) => void;
 }) {
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  const [favOnly, setFavOnly] = useState(false);
+  const [confirmForever, setConfirmForever] = useState<number | null>(null);
+  const [confirmEmpty, setConfirmEmpty] = useState(false);
+  const favCount = allPlans.filter((x) => x.data.favorite).length;
+  // مرشح المفضلة يضيّق المكتبة كلها (القائمة والتحديد والسحب) لما يبين
+  const plans = favOnly ? allPlans.filter((x) => x.data.favorite) : allPlans;
   const [savedSel] = useState(() => {
     try { return JSON.parse(storeGet("lkht-selection-v1") ?? "null") as { selecting: boolean; selected: number[] } | null; }
     catch { return null; }
@@ -2351,14 +2458,97 @@ function SavedPlans({ plans, header, fontId, loading, onOpen, onCopy, onDelete, 
     }
   };
 
+  const trashSection = trash.length > 0 && (
+    <section aria-label="سلة المحذوفات" className="mt-5 rounded-[22px] border border-dashed border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Trash2 size={18} className="text-[var(--dim)]" />
+        <p className="flex-1 text-[15px] font-bold">سلة المحذوفات ({trash.length})</p>
+        <button type="button" onClick={onRestoreLast}
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#0b3b39] px-3 py-2 text-[13px] font-bold text-[#c6e265]">
+          <RotateCcw size={15} /> استرجاع آخر حذف
+        </button>
+        {confirmEmpty ? (
+          <span className="flex items-center gap-1.5 text-[13px]">
+            <span>أفرغها نهائيًا؟</span>
+            <button type="button" className="rounded-lg bg-red-700 px-3 py-2 font-bold text-white"
+              onClick={() => { onEmptyTrash(); setConfirmEmpty(false); }}>اي، فرّغ</button>
+            <button type="button" className={btn} onClick={() => setConfirmEmpty(false)}>لا</button>
+          </span>
+        ) : (
+          <button type="button" onClick={() => setConfirmEmpty(true)}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-red-700/40 px-3 py-2 text-[13px] font-bold text-red-700">
+            <Trash2 size={15} /> إفراغ السلة
+          </button>
+        )}
+      </div>
+      <p className="mt-1 text-[12px] leading-relaxed text-[var(--dim)]">
+        المحذوف يبقى هنا بنجمته وبياناته لحد ما تسترجعه أو تحذفه حذفًا كاملًا نهائيًا.
+      </p>
+      <div className="mt-3 space-y-2">
+        {trash.map(({ plan: pl, deletedAt }) => (
+          <article key={pl.id} className="rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-3.5 opacity-90">
+            <p className="font-bold">{pl.title}
+              {pl.data.favorite && <Star size={14} className="ms-1.5 inline fill-[#e3a008] text-[#e3a008]" aria-label="مفضلة" />}
+            </p>
+            <p className="mt-0.5 text-sm text-[var(--dim)]">
+              {CURRICULUM[pl.grade]?.label} · {pl.chapter}
+              {pl.lessonDate ? ` · ${weekday(pl.lessonDate)} ${fmtDate(pl.lessonDate)}` : ""}
+              {` · انحذفت ${fmtDate(deletedAt.slice(0, 10))}`}
+            </p>
+            {confirmForever === pl.id ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                <span>حذف كامل نهائي ما يرجع؟</span>
+                <button type="button" className="rounded-lg bg-red-700 px-3 py-1.5 font-semibold text-white"
+                  onClick={() => { onDeleteForever(pl.id); setConfirmForever(null); }}>اي، احذف نهائيًا</button>
+                <button type="button" className={btn} onClick={() => setConfirmForever(null)}>لا</button>
+              </div>
+            ) : (
+              <span className="mt-2 flex gap-2">
+                <button type="button" aria-label={`استرجاع خطة ${pl.title}`} onClick={() => onRestore(pl.id)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#c6e265] px-3 py-1.5 text-[13px] font-bold text-[#0b3b39]">
+                  <RotateCcw size={14} /> استرجاع
+                </button>
+                <button type="button" aria-label={`حذف كامل نهائي لخطة ${pl.title}`} onClick={() => setConfirmForever(pl.id)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-red-700/40 px-3 py-1.5 text-[13px] font-bold text-red-700">
+                  <Trash2 size={14} /> حذف كامل
+                </button>
+              </span>
+            )}
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+
   return (
     <section className="mt-4">
       {loading && <p className="py-8 text-center text-sm text-[var(--dim)]">دا أجيب خططك…</p>}
-      {!loading && plans.length === 0 && (
+      {!loading && allPlans.length > 0 && (
+        <div className="mb-3 flex items-center gap-2">
+          <button type="button" aria-pressed={favOnly} onClick={() => { setFavOnly((v) => !v); setSelected([]); setSelecting(false); }}
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-4 py-2 text-sm font-bold ${favOnly ? "bg-[#e3a008] text-white" : "border border-[var(--border)] bg-[var(--surface)]"}`}>
+            <Star size={16} className={favOnly ? "fill-white" : "text-[#e3a008]"} />
+            المفضلة فقط ({favCount})
+          </button>
+          {favOnly && (
+            <button type="button" onClick={() => { setFavOnly(false); setSelected([]); setSelecting(false); }} className="text-sm font-bold text-[var(--accent)] underline">
+              عرض الكل ({allPlans.length})
+            </button>
+          )}
+        </div>
+      )}
+      {!loading && allPlans.length === 0 && (
         <div className="rounded-2xl border border-dashed border-[var(--border)] px-4 py-10 text-center">
           <FileText className="mx-auto text-[var(--dim)]" />
           <p className="mt-2 font-semibold">بعد ما عندك خطط محفوظة</p>
           <p className="mt-1 text-sm text-[var(--dim)]">ولّد أول خطة من تبويب «خطة جديدة» واحفظها، وتطلع لك هنا.</p>
+        </div>
+      )}
+      {!loading && favOnly && plans.length === 0 && allPlans.length > 0 && (
+        <div className="rounded-2xl border border-dashed border-[var(--border)] px-4 py-10 text-center">
+          <Star className="mx-auto text-[#e3a008]" />
+          <p className="mt-2 font-semibold">ما عندك خطط مفضلة بعد</p>
+          <p className="mt-1 text-sm text-[var(--dim)]">اضغط نجمة أي خطة بالمكتبة حتى تطلع هنا.</p>
         </div>
       )}
       {plans.length > 0 && (
@@ -2485,6 +2675,14 @@ function SavedPlans({ plans, header, fontId, loading, onOpen, onCopy, onDelete, 
                     {order >= 0 && <span className="rounded-full bg-[#0b3b39] px-2 py-0.5 text-[11px] font-bold text-[#c6e265]">صفحة {order + 1}</span>}
                   </label>
                 )}
+                <button type="button"
+                  aria-label={pl.data.favorite ? `إزالة خطة ${pl.title} من المفضلة` : `إضافة خطة ${pl.title} للمفضلة`}
+                  aria-pressed={!!pl.data.favorite}
+                  title={pl.data.favorite ? "مفضلة — اضغط للإزالة" : "أضفها للمفضلة"}
+                  onClick={() => onToggleFavorite(pl.id)}
+                  className="shrink-0 rounded-full p-2">
+                  <Star size={20} className={pl.data.favorite ? "fill-[#e3a008] text-[#e3a008]" : "text-[var(--dim)]"} />
+                </button>
                 <button type="button" className="min-w-0 flex-1 text-right"
                   onClick={() => (selecting ? toggle(pl.id) : onOpen(pl))}>
                   <span className="block font-bold">{pl.title}
@@ -2498,7 +2696,7 @@ function SavedPlans({ plans, header, fontId, loading, onOpen, onCopy, onDelete, 
               </div>
               {!selecting && (confirmDelete === pl.id ? (
                 <div className="mt-2 flex items-center gap-2 text-sm">
-                  <span>أحذفها نهائيًا؟</span>
+                  <span>أحذفها؟ تروح لسلة المحذوفات وتكدر تسترجعها.</span>
                   <button type="button" className="rounded-lg bg-red-700 px-3 py-1.5 font-semibold text-white" onClick={() => { onDelete(pl.id); setConfirmDelete(null); }}>اي، احذف</button>
                   <button type="button" className={btn} onClick={() => setConfirmDelete(null)}>لا</button>
                 </div>
@@ -2527,7 +2725,7 @@ function SavedPlans({ plans, header, fontId, loading, onOpen, onCopy, onDelete, 
                       <span className="min-w-0 flex-1">
                         <span className="block text-[15px] font-bold leading-snug">{g.name}</span>
                         <span className="mt-0.5 block text-[12px] text-white/65">
-                          {CURRICULUM[g.list[0]?.grade ?? 3]?.label} · {plansLabel(g.list.length)} بترتيب الفصل
+                          {CURRICULUM[g.list[0]?.grade ?? 3]?.label} · {plansLabel(g.list.length)} {g.name.startsWith("خطة أسبوع") ? "بترتيب أيام الأسبوع" : "بترتيب الفصل"}
                           {dates.length ? ` · ${fmtDate(dates[0]!)} إلى ${fmtDate(dates[dates.length - 1]!)}` : ""}
                         </span>
                       </span>
@@ -2536,12 +2734,12 @@ function SavedPlans({ plans, header, fontId, loading, onOpen, onCopy, onDelete, 
                     <div className="mt-3 grid grid-cols-2 gap-2">
                       <button type="button" onClick={() => onPreviewGroup(g.name, g.list)}
                         className="col-span-2 inline-flex min-h-[54px] items-center justify-center gap-1.5 rounded-xl bg-[#c6e265] px-2 py-2.5 text-[15px] font-bold text-[#0b3b39]">
-                        <Eye size={17} /> معاينة خطط الفصل ({g.list.length}) — ورقة ورقة قبل الطباعة
+                        <Eye size={17} /> معاينة {g.name.startsWith("خطة أسبوع") ? "خطط الأسبوع" : "خطط الفصل"} ({g.list.length}) — ورقة ورقة قبل الطباعة
                       </button>
                       <button type="button" disabled={!!busy} onClick={() => void build("save", g.list, g.id, `خطة ${g.name}`)}
                         className="inline-flex min-h-[52px] items-center justify-center gap-1.5 rounded-xl bg-white px-2 py-2.5 text-sm font-bold text-[#0b3b39] disabled:opacity-40">
                         {busy === `${g.id}:save` ? <Loader2 size={16} className="animate-spin" /> : <FileText size={16} />}
-                        سحب PDF الفصل ({g.list.length})
+                        سحب PDF {g.name.startsWith("خطة أسبوع") ? "الأسبوع" : "الفصل"} ({g.list.length})
                       </button>
                       <button type="button" aria-expanded={open}
                         onClick={() => setOpenGroups((v) => (v.includes(g.id) ? v.filter((x) => x !== g.id) : [...v, g.id]))}
@@ -2563,6 +2761,7 @@ function SavedPlans({ plans, header, fontId, loading, onOpen, onCopy, onDelete, 
           </div>
         );
       })()}
+      {trashSection}
       {msg && !file && (
         <div role="alert" className="no-print fixed inset-x-3 bottom-safe-offset-3 z-40 mx-auto flex max-w-xl items-start gap-2 rounded-2xl bg-[#7a1f1f] px-4 py-3 text-sm font-medium leading-relaxed text-white shadow-[0_12px_32px_-10px_rgba(0,0,0,0.5)]">
           <X size={17} className="mt-0.5 shrink-0" />

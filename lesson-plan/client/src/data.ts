@@ -20,6 +20,8 @@ export type PlanData = {
   notes: string;
   showObjectives: boolean;
   draft?: boolean;
+  /** مفضلة raad بالمكتبة؛ اختياري حتى الخطط والنسخ القديمة تبقى صالحة */
+  favorite?: boolean;
   /** مجموعة خطة فصل كاملة، إن وُلّدت الخطة ضمن فصل كامل */
   batchId?: string;
   batchName?: string;

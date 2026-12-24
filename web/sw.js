@@ -9,12 +9,27 @@ const CORE_ASSETS = [
   "./apple-touch-icon.png",
   "./fonts.css"
 ];
+// The three programs are precached too, so the whole suite works offline
+// after the first visit instead of only the pages already opened.
+const PROGRAM_ASSETS = [
+  "./sijilli.html",
+  "./generator.html",
+  "./lesson-plan.html"
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(CORE_ASSETS))
+      // Cache each asset on its own: one missing/failed file (e.g. the large
+      // generator page) must not fail the whole precache like addAll would.
+      .then((cache) =>
+        Promise.all(
+          CORE_ASSETS.concat(PROGRAM_ASSETS).map((url) =>
+            cache.add(url).catch(() => {})
+          )
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
