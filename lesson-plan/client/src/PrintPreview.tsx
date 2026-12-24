@@ -25,12 +25,14 @@ export type SheetNav = {
   issuesPerSheet: (number | null)[]; onSheet: (i: number) => void;
 };
 
-export function PrintPreview({ rendered, extraIssues, title, busy, onClose, onEdit, onExport, nav, actions, editLabel, fix }: {
+export function PrintPreview({ rendered, extraIssues, title, busy, onClose, onEdit, onExport, nav, actions, editLabel, fix, fontBar }: {
   rendered: RenderedPlan; extraIssues: PlanIssue[]; title: string; busy: string;
   onClose: () => void; onEdit: () => void; onExport?: (kind: "pdf" | "png") => void;
   nav?: SheetNav; actions?: ReactNode; editLabel?: string;
   /** تعديل الحقول المنبّه عليها من المعاينة نفسها وإسكات تنبيهاتها */
   fix?: IssueFix;
+  /** تغيير نوع خط الورقة وحجمه فوق المعاينة نفسها */
+  fontBar?: ReactNode;
 }) {
   const issues = [...extraIssues, ...rendered.issues];
   const errors = issues.filter((i) => i.severity === "error").length;
@@ -327,6 +329,7 @@ export function PrintPreview({ rendered, extraIssues, title, busy, onClose, onEd
             {marks ? <Eye size={15} /> : <EyeOff size={15} />} العلامات
           </button>
         </div>
+        {fontBar}
         {nav && (
           <div className="mt-2 rounded-2xl bg-white/8 px-2.5 py-2">
             <div className="flex items-center gap-1.5">

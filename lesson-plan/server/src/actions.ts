@@ -33,6 +33,26 @@ const planData = z.object({
   // حقول قرر raad يخليها فارغة بهاي الخطة تحديدًا (v1.8.2): المعاينة
   // تسكت تنبيهها لهاي الخطة بس وتقول جاهزة، والقرار ينحفظ ويّاها
   blankOk: z.array(z.string().max(30)).max(16).optional(),
+  // رقم بديل مجموعة التقويم الوزارية المختارة (v1.10.0): الأسئلة
+  // نفسها محفوظة بنص التقويم، وهذا حتى يكمل التبديل من حيث وقف
+  evalVariant: z.number().int().min(0).max(999).optional(),
+  // خطوط مستقلة لهاي الخطة (v1.10.0، طلب raad): ترويسة الورقة
+  // الرسمية وعناوين الأقسام والتذييل، نوعًا وحجمًا لكل وحدة.
+  // غيابها = الافتراضي السابق حرفيًا، فالخطط القديمة ما تنمس
+  fontPrefs: z.object({
+    headerFont: z.string().max(30).optional(),
+    headerSize: z.number().min(12).max(26).optional(),
+    titleFont: z.string().max(30).optional(),
+    titleSize: z.number().min(9).max(18).optional(),
+    footerFont: z.string().max(30).optional(),
+    footerSize: z.number().min(8).max(18).optional(),
+  }).optional(),
+  // أقسام إضافية يضيفها raad بنفسه لصفحة الخطة (v1.10.0): عنوان
+  // ونص لكل قسم، تنرسم بالورقة وتنحفظ ويّا الخطة
+  extraSections: z.array(z.object({
+    title: z.string().max(80),
+    text: z.string().max(4000),
+  })).max(6).optional(),
 });
 
 /** نصوص ترويسة الورقة كما عدّلها raad: يمين ووسط ويسار. اسم المدرسة
@@ -47,6 +67,10 @@ const sheetHeader = z.object({
   leftExtra: z.string().max(80),
   // ترويسات محفوظة قبل v1.5.2 ما بيها مدرسة؛ listAll يملأها من الإعداد القديم
   school: z.string().max(120).default(""),
+  // تسميتا التذييل قابلتان للتعديل (v1.10.0): فارغ = الافتراضي
+  // «اسم المشرف:» و«التوقيع:» كما كانا دائمًا
+  footerRight: z.string().max(60).default(""),
+  footerLeft: z.string().max(60).default(""),
 });
 
 const planRow = z.object({
@@ -139,7 +163,10 @@ const hashKey = (parts: unknown[]) => {
 const headSchema = z.object({
   title: z.string(), specialGoal: z.string(), objectives: z.array(z.string()),
 });
-const tailSchema = z.object({ evaluation: z.string(), homework: z.string() });
+// التقويم برا الذكاء من v1.10.0: أسئلته وزارية حقيقية من بنك raad
+// (client/src/ministerialEval.ts)، لا مولّدة ولا قالبية. الذكاء
+// للواجب البيتي وحده هنا.
+const tailSchema = z.object({ homework: z.string() });
 
 function writeHead(ctx: Ctx, args: DraftArgs) {
   return ask(() => ctx.inference.complete(
@@ -150,7 +177,9 @@ function writeHead(ctx: Ctx, args: DraftArgs) {
 
 function writeTail(ctx: Ctx, args: DraftArgs) {
   return ask(() => ctx.inference.complete(
-    `${lessonContext(args)}\n\nاكتب فقط: التقويم (خمسة أسئلة قصيرة مرقمة 1- إلى 5-، كل سؤال 12 كلمة كحد أقصى بسطر واحد، تغطي المواضيع كلها وبينها تعليل أو رسم إن ناسب)، الواجب البيتي (20 كلمة كحد أقصى، محدد من الكتاب أو أسئلة الفصل).${args.lessonType === "امتحان" ? " الحصة امتحان: التقويم أسئلة الامتحان نفسها." : ""}`,
+    `${lessonContext(args)}
+
+اكتب فقط الواجب البيتي (20 كلمة كحد أقصى، محدد من الكتاب أو أسئلة الفصل، وبيه رسم مع التأشير إن ناسب الموضوع).`,
     { schema: tailSchema, timeout_secs: 75 },
   ));
 }
@@ -235,11 +264,11 @@ export const Actions = {
   }),
 
   generateTail: defineAction({
-    description: "يكتب تقويم الخطة اليومية وواجبها البيتي، ويرجع فورًا من التخزين المؤقت إن انكتبت نفس المواضيع قبل.",
+    description: "يكتب الواجب البيتي للخطة اليومية (التقويم أسئلة وزارية من بنك المعلم بالواجهة، لا يُولَّد)، ويرجع فورًا من التخزين المؤقت إن انكتبت نفس المواضيع قبل.",
     request: draftRequest,
     response: tailSchema.extend({ cached: z.boolean() }),
     async handler(ctx, args) {
-      const r = await cached(ctx, hashKey(["tail", args.grade, args.chapter, args.topics, args.lessonType]), args.force,
+      const r = await cached(ctx, hashKey(["tail2", args.grade, args.chapter, args.topics, args.lessonType]), args.force,
         (v) => { const x = tailSchema.safeParse(v); return x.success ? x.data : null; },
         () => writeTail(ctx, args));
       return { ...r.value, cached: r.cached };
@@ -270,17 +299,17 @@ export const Actions = {
       chapter: z.string().max(120),
       topics: z.array(z.string()).max(8),
       lessonType: z.string().max(20),
-      section: z.enum(["specialGoal", "objectives", "aids", "intro", "presentation", "evaluation", "homework"]),
+      section: z.enum(["specialGoal", "objectives", "aids", "intro", "presentation", "homework"]),
       current: z.string().max(8000),
     }),
     response: z.object({ text: z.string(), objectives: z.array(z.string()) }),
     async handler(ctx, args) {
       const names: Record<string, string> = {
         specialGoal: "الهدف الخاص", objectives: "الأهداف السلوكية الخمسة", aids: "الوسائل التعليمية",
-        intro: "المقدمة", presentation: "تنفيذ الدرس (العرض)", evaluation: "التقويم", homework: "الواجب البيتي",
+        intro: "المقدمة", presentation: "تنفيذ الدرس (العرض)", homework: "الواجب البيتي",
       };
       const r = await ctx.inference.complete(
-        `${draftPrompt(args)}\n\nأعد صياغة قسم واحد فقط هو «${names[args.section]}» بصياغة جديدة أفضل من الحالية، وأقصر منها أو باختصارها نفسه: الهدف الخاص 20 كلمة، كل هدف سلوكي 14، الوسائل 12، المقدمة 40، كل سؤال تقويم 12، الواجب 20، وتنفيذ الدرس 85 كلمة لكل موضوع، حتى تدخل الخطة كلها صفحة A4 واحدة بخط مقروء.\nالنص الحالي للقسم:\n${args.current || "(فارغ)"}\n\nضع الناتج في text، وإن كان القسم الأهداف السلوكية فضعه أيضًا قائمة في objectives دون ترقيم، وإلا اترك objectives قائمة فارغة.`,
+        `${draftPrompt(args)}\n\nأعد صياغة قسم واحد فقط هو «${names[args.section]}» بصياغة جديدة أفضل من الحالية، وأقصر منها أو باختصارها نفسه: الهدف الخاص 20 كلمة، كل هدف سلوكي 14، الوسائل 12، المقدمة 40، الواجب 20، وتنفيذ الدرس 85 كلمة لكل موضوع، حتى تدخل الخطة كلها صفحة A4 واحدة بخط مقروء.\nالنص الحالي للقسم:\n${args.current || "(فارغ)"}\n\nضع الناتج في text، وإن كان القسم الأهداف السلوكية فضعه أيضًا قائمة في objectives دون ترقيم، وإلا اترك objectives قائمة فارغة.`,
         { schema: z.object({ text: z.string(), objectives: z.array(z.string()) }), timeout_secs: 120 },
       );
       return r;

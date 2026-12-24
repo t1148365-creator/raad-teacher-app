@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ACTION_FIELDS as FIELDS, SafeAreaTopScrim, fileToBase64 } from "./sdkShim";
 import {
 ArrowDown, ArrowRight, ArrowUp, CalendarDays, Check, ChevronDown, Copy, Download, ExternalLink, Eye, FileText, GripVertical, Image as ImageIcon, Layers,
-ChevronLeft, ChevronRight, Loader2, Maximize, MessageCircle, Pencil, Plus, Printer, RefreshCw, RotateCcw, Save, Send, Share2, Sparkles, Star, Trash2, Type, Upload, X, ZoomIn, ZoomOut,
+ChevronLeft, ChevronRight, Loader2, Maximize, MessageCircle, Minus, Pencil, Plus, Printer, RefreshCw, RotateCcw, Save, Send, Share2, Sparkles, Star, Trash2, Type, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import {
   api, buildChapterDates, buildWeekDates, exportStandaloneBackup, getGeminiApiKey, importStandaloneBackup,
@@ -18,11 +18,13 @@ import {
 } from "./planSheet";
 import { PrintPreview } from "./PrintPreview";
 import {
-  FONT_CHOICES, applyFontChoice, fontChoice, loadAllFontStylesheets,
-  loadStoredFontId, storeFontId, waitForFont, type FontId,
+  FONT_CHOICES, FONT_SIZE_MAX, FONT_SIZE_MIN, applyFontChoice, clampFontSize, fontChoice,
+  loadAllFontStylesheets, loadStoredFontId, loadStoredFontSize, storeFontId, storeFontSize,
+  waitForFont, type FontId,
 } from "./fonts";
 import { ByteCache } from "./byteCache";
-import { CURRICULUM, LESSON_TYPES, METHODS, SAMPLES, detectedAnnualGrade, emptyPlan, localAids, localHead, localIntro, localPart, localTail, type PlanData } from "./data";
+import { CURRICULUM, LESSON_TYPES, METHODS, SAMPLES, detectedAnnualGrade, emptyPlan, homeworkVariants, introVariants, localAids, localHead, localIntro, localPart, localTail, type FontPrefs, type PlanData } from "./data";
+import { alternativeEvalQuestion, buildEvaluation } from "./ministerialEval";
 import { pointerForIndex, resolvePointer, topicIdAt } from "./pointer";
 import { StoppedError, aiSection, failureReason } from "./genPool";
 
@@ -135,7 +137,7 @@ async function retryQuiet<T>(fn: () => Promise<T>, attempts = 4): Promise<T> {
  * مولّد الأسئلة (planSheet.ts) — لا تصوير شاشة بعد اليوم، فلا قصّ
  * ولا إزاحة، والخطة الأطول من ورقة تطلع صفحتين نظيفتين. */
 async function buildPdf(
-  plans: Plan[], header: SheetHeader, fontId: FontId,
+  plans: Plan[], header: SheetHeader, fontId: FontId, fontSize: number,
   onPage?: (done: number, total: number, bytes: number) => void,
 ) {
   const list: RenderedPlan[] = new Array(plans.length) as RenderedPlan[];
@@ -159,7 +161,7 @@ async function buildPdf(
       const i = next++;
       // نسلّم الخيط للواجهة بين خطة وخطة حتى لا تجمد عند دمج أوراق كثيرة
       await new Promise<void>((r) => setTimeout(r, 0));
-      const r = await renderPlanPages(plans[i]!, false, header, fontId);
+      const r = await renderPlanPages(plans[i]!, false, header, fontId, fontSize);
       list[i] = r;
       done += 1;
       bytes += r.pages.reduce((a, p) => a + p.pdf.bytes.length, 0);
@@ -174,8 +176,8 @@ async function buildPdf(
 /** مفتاح ملف مجهّز مسبقًا: الخطط بترتيبها وترويستها وخطها، فأي
  * تعديل بأي خطة أو بالترويسة أو تبديل الخط يبطل التجهيز وحده
  * دون ما ننتبه له يدويًا. */
-const pdfKey = (plans: Plan[], header: SheetHeader, fontId: FontId) =>
-  plans.map((p) => planKey(p, header, fontId)).join("\u0001");
+const pdfKey = (plans: Plan[], header: SheetHeader, fontId: FontId, fontSize: number) =>
+  plans.map((p) => planKey(p, header, fontId, fontSize)).join("\u0001");
 
 /** فحص الملف المجهّز قبل إتاحة المشاركة: الحجم والنوع والتوقيع،
  * وللـ PDF عدد الصفحات من بنيته نفسها مقابل عدد الأوراق المختارة.
@@ -248,6 +250,8 @@ function planToText(pl: Plan, school: string): string {
     d.presentation ? `تنفيذ الدرس (العرض):\n${d.presentation}\n` : "",
     d.evaluation ? `التقويم:\n${d.evaluation}\n` : "",
     d.homework ? `الواجب البيتي:\n${d.homework}\n` : "",
+    ...(d.extraSections ?? []).filter((x) => x.title.trim() || x.text.trim())
+      .map((x) => `${x.title.trim() || "قسم إضافي"}:\n${x.text}\n`),
     d.notes ? `الملاحظات:\n${d.notes}` : "",
   ];
   return lines.filter(Boolean).join("\n").trim();
@@ -426,6 +430,19 @@ function HeaderSettings({ header, onChange, state, subject }: {
         </p>
       </div>
 
+      <p className="mt-3.5 text-[13px] font-bold">تذييل الورقة</p>
+      <p className="mt-0.5 text-[12px] leading-relaxed text-[var(--dim)]">
+        تسميتا خانتي أسفل الورقة. خلّيهما فارغتين فيطلعان «اسم المشرف:» و«التوقيع:» مثل المعتاد، أو اكتب غيرهما.
+      </p>
+      <div className="mt-1.5 grid gap-2 sm:grid-cols-2">
+        {field("خانة اليمين", "footerRight", "اسم المشرف:")}
+        {field("خانة اليسار", "footerLeft", "التوقيع:")}
+      </div>
+      <div aria-hidden className="mt-2 flex overflow-hidden rounded-md border border-[#aebba9] bg-white text-[#3c463f]">
+        <p className="flex-1 border-l border-[#aebba9] px-3 py-2 text-[12px] font-semibold">{header.footerRight.trim() || "اسم المشرف:"}</p>
+        <p className="flex-1 px-3 py-2 text-[12px] font-semibold">{header.footerLeft.trim() || "التوقيع:"}</p>
+      </div>
+
       <div className="mt-3.5 flex flex-wrap items-center gap-2">
         <button type="button" disabled={!changed} onClick={() => onChange({ ...DEFAULT_HEADER, school: header.school })}
           className={`${btn} disabled:opacity-35`}>
@@ -504,17 +521,162 @@ function HeaderSettings({ header, onChange, state, subject }: {
  * القسم مطوي حتى ما يزحم الواجهة، وخطوط القائمة كلها تُحمَّل
  * من تنفتح أول مرة.
  */
-function FontSettings({ fontId, onChange }: {
+/** شريط نوع الخط وحجمه فوق المعاينة مباشرة (طلب raad بعد ما ما
+ * ظهر المنتقي عنده): ظاهر دائمًا لا مدفون بقسم مطوي. الحجم سقف
+ * يبدأ بيه الرسم وينزل تلقائيًا حتى تبقى الورقة صفحة واحدة. */
+function FontBar({ fontId, onFont, fontSize, onFontSize, dark = false }: {
+  fontId: FontId; onFont: (id: FontId) => void;
+  fontSize: number; onFontSize: (v: number) => void; dark?: boolean;
+}) {
+  const ctl = dark
+    ? "inline-flex min-h-[44px] items-center justify-center rounded-xl bg-white/10 px-2.5 text-sm font-bold text-white active:opacity-75 disabled:opacity-30"
+    : "inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 text-sm font-bold text-[var(--text)] active:opacity-75 disabled:opacity-30";
+  return (
+    <div className={`no-print mt-2 rounded-2xl px-3 py-2.5 ${dark ? "bg-white/8 text-white" : "border border-[var(--border)] bg-[var(--surface)]"}`}
+      role="group" aria-label="نوع خط الورقة وحجمه">
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+        <label className="flex w-full min-w-0 items-center gap-2 text-[13px] font-bold sm:w-auto sm:flex-1">
+          <Type size={16} className="shrink-0" /> نوع الخط
+          <select value={fontId} onChange={(e) => onFont(e.target.value as FontId)}
+            aria-label="نوع خط الورقة"
+            className={`min-h-[44px] min-w-0 flex-1 rounded-xl px-2.5 text-[15px] font-bold outline-none ${dark ? "bg-white text-[#122b29]" : "border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"}`}
+            style={{ fontFamily: fontChoice(fontId).stack }}>
+            {FONT_CHOICES.map((f) => (
+              <option key={f.id} value={f.id}>{f.label} — {f.latin}</option>
+            ))}
+          </select>
+        </label>
+        <span className="flex items-center gap-1.5">
+          <span className="text-[13px] font-bold">حجم الخط</span>
+          <button type="button" className={ctl} disabled={fontSize <= FONT_SIZE_MIN}
+            aria-label="تصغير حجم خط الورقة" onClick={() => onFontSize(clampFontSize(fontSize - 0.5))}>
+            <Minus size={16} />
+          </button>
+          <output aria-live="polite" aria-label="حجم خط الورقة بالنقطة"
+            className="min-w-16 text-center text-sm font-bold">{fontSize} نقطة</output>
+          <button type="button" className={ctl} disabled={fontSize >= FONT_SIZE_MAX}
+            aria-label="تكبير حجم خط الورقة" onClick={() => onFontSize(clampFontSize(fontSize + 0.5))}>
+            <Plus size={16} />
+          </button>
+        </span>
+      </div>
+      <p className={`mt-1.5 text-[12px] leading-relaxed ${dark ? "text-white/65" : "text-[var(--dim)]"}`}>
+        ينطبق على المعاينة وPDF والطباعة وينحفظ على جهازك. الورقة تبقى صفحة واحدة: إذا الحجم المختار ما وسعها، ينزل تلقائيًا لأكبر حجم يدخلها.
+      </p>
+    </div>
+  );
+}
+
+/** آخر خطوط مستقلة اختارها raad، تصير افتراضي خططه الجديدة.
+ * الاختيار نفسه ينحفظ ويّا كل خطة بـfontPrefs فيمشي ويّاها
+ * للمعاينة والطباعة وPDF على أي جهاز، والخطط القديمة بلا
+ * fontPrefs تبقى على افتراضيها السابق حرفيًا. */
+const FONT_PREFS_KEY = "lkht-fontprefs-v1";
+function loadFontPrefs(): FontPrefs | undefined {
+  try {
+    const v = JSON.parse(storeGet(FONT_PREFS_KEY) ?? "null") as FontPrefs | null;
+    return v && typeof v === "object" ? v : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * خط مستقل لكل ترويسة وحتى التذييل (v1.10.0، طلب raad): ترويسة
+ * الورقة الرسمية وعناوين أقسام الخطة والتذييل، نوعًا وحجمًا لكل
+ * وحدة، فوق خط جسم الورقة وحجمه بشريط الخط. الحجم سقف يبدأ بيه
+ * الرسم وينزل تلقائيًا حتى تبقى الورقة صفحة A4 واحدة.
+ */
+function SheetFontSettings({ prefs, bodyFontId, bodyFontSize, onChange }: {
+  prefs: FontPrefs; bodyFontId: FontId; bodyFontSize: number;
+  onChange: (p: FontPrefs) => void;
+}) {
+  const rows: {
+    label: string; hint: string;
+    fontKey: "headerFont" | "titleFont" | "footerFont";
+    sizeKey: "headerSize" | "titleSize" | "footerSize";
+    defaultFont: FontId | ""; defaultSize: number; min: number; max: number;
+  }[] = [
+    { label: "ترويسة الورقة الرسمية", hint: "جمهورية العراق والعنوان واسم المدرسة والمادة؛ الحجم لعنوان الترويسة وبقية سطورها تتناسب ويّاه",
+      fontKey: "headerFont", sizeKey: "headerSize", defaultFont: "amiri", defaultSize: 18.5, min: 12, max: 26 },
+    { label: "عناوين الأقسام", hint: "الهدف الخاص والمقدمة وتنفيذ الدرس والتقويم وبقية عناوين الفورما",
+      fontKey: "titleFont", sizeKey: "titleSize", defaultFont: "", defaultSize: Math.round((bodyFontSize + 0.7) * 2) / 2, min: 10, max: 16 },
+    { label: "التذييل", hint: "خانتا اسم المشرف والتوقيع بأسفل الورقة",
+      fontKey: "footerFont", sizeKey: "footerSize", defaultFont: "", defaultSize: Math.round((bodyFontSize - 0.5) * 2) / 2, min: 9, max: 15 },
+  ];
+  const anySet = Object.keys(prefs).length > 0;
+  return (
+    <div className="pb-4">
+      <p className="mt-1 text-[12px] leading-relaxed text-[var(--dim)]">
+        كل وحدة بنوع خطها وحجمها، وتنحفظ ويّا هاي الخطة فتتطبق على المعاينة والطباعة وPDF،
+        وآخر اختيار يصير افتراضي خططك الجديدة. الورقة تبقى صفحة واحدة: الحجم الكبير ينزل تلقائيًا لأكبر ما يدخلها.
+      </p>
+      {rows.map((r) => {
+        const fontValue = prefs[r.fontKey] ?? r.defaultFont;
+        const size = prefs[r.sizeKey] ?? r.defaultSize;
+        const setSize = (v: number) =>
+          onChange({ ...prefs, [r.sizeKey]: Math.min(r.max, Math.max(r.min, Math.round(v * 2) / 2)) });
+        return (
+          <div key={r.fontKey} className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5">
+            <p className="text-[13px] font-bold">{r.label}</p>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--dim)]">{r.hint}</p>
+            <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+              <label className="flex w-full min-w-0 items-center gap-2 text-[13px] font-bold sm:w-auto sm:flex-1">
+                <Type size={15} className="shrink-0" /> نوع الخط
+                <select value={fontValue} aria-label={`نوع خط ${r.label}`}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    const next = { ...prefs };
+                    if (v) next[r.fontKey] = v; else delete next[r.fontKey];
+                    onChange(next);
+                  }}
+                  className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[15px] font-bold text-[var(--text)] outline-none"
+                  style={{ fontFamily: fontChoice((fontValue || bodyFontId) as FontId).stack }}>
+                  {r.defaultFont === "" && <option value="">مثل خط الورقة ({fontChoice(bodyFontId).label})</option>}
+                  {FONT_CHOICES.map((f) => (
+                    <option key={f.id} value={f.id}>{f.label} — {f.latin}</option>
+                  ))}
+                </select>
+              </label>
+              <span className="flex items-center gap-1.5">
+                <span className="text-[13px] font-bold">الحجم</span>
+                <button type="button" disabled={size <= r.min} aria-label={`تصغير خط ${r.label}`}
+                  onClick={() => setSize(size - 0.5)}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 text-sm font-bold disabled:opacity-30">
+                  <Minus size={16} />
+                </button>
+                <output aria-live="polite" aria-label={`حجم خط ${r.label} بالنقطة`}
+                  className="min-w-16 text-center text-sm font-bold">{size} نقطة</output>
+                <button type="button" disabled={size >= r.max} aria-label={`تكبير خط ${r.label}`}
+                  onClick={() => setSize(size + 0.5)}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 text-sm font-bold disabled:opacity-30">
+                  <Plus size={16} />
+                </button>
+              </span>
+            </div>
+          </div>
+        );
+      })}
+      {anySet && (
+        <button type="button" onClick={() => onChange({})} className={`${btn} mt-3`}>
+          <RefreshCw size={15} /> إعادة خطوط الترويسة والعناوين والتذييل للافتراضي
+        </button>
+      )}
+    </div>
+  );
+}
+
+function FontSettings({ fontId, onChange, fontSize, onFontSize }: {
   fontId: FontId; onChange: (id: FontId) => void;
+  fontSize: number; onFontSize: (v: number) => void;
 }) {
   useEffect(() => { loadAllFontStylesheets(); }, []);
   return (
     <div className="pb-4">
       <p className="mt-1 text-[12px] leading-relaxed text-[var(--dim)]">
         الخط يمشي على البرنامج كله وعلى ورقة الخطة ومعاينتها وملف PDF والطباعة، وينحفظ على جهازك فيبقى مثل ما اخترته.
-        ترويسة الورقة الرسمية (جمهورية العراق / وزارة التربية) تبقى بخط أميري. الخطوط المشهورة تُحمَّل من النت مرة وحدة؛
+        ترويسة الورقة الرسمية وعناوين الأقسام والتذييل إلها خطوطها المستقلة من داخل الخطة نفسها. الخطوط المشهورة تُحمَّل من النت مرة وحدة؛
         بلا نت يطلع خط احتياطي من جهازك لحد ما يرجع.
       </p>
+      <FontBar fontId={fontId} onFont={onChange} fontSize={fontSize} onFontSize={onFontSize} />
       {(["عادية", "مشهورة وممتازة"] as const).map((group) => (
         <div key={group}>
           <p className="mt-3.5 text-[13px] font-bold">خطوط {group}</p>
@@ -643,6 +805,13 @@ export function App() {
     applyFontChoice(fontChoice(id));
     void waitForFont(fontChoice(id));
     logEvent(`تبدّل خط البرنامج والورقة إلى ${fontChoice(id).latin}`);
+  };
+  const [fontSize, setFontSizeState] = useState<number>(loadStoredFontSize);
+  const setFontSize = (v: number) => {
+    const next = clampFontSize(v);
+    setFontSizeState(next);
+    storeFontSize(next);
+    logEvent(`تبدّل حجم خط الورقة إلى ${next} نقطة`);
   };
   const [schedule, setScheduleState] = useState<ScheduleConfig>(() => loadSchedule());
   const [holidayDraft, setHolidayDraft] = useState("");
@@ -847,6 +1016,7 @@ export function App() {
   const baseData = (): PlanData => ({
     ...emptyPlan(), topics: effTopics, lessonType, lessonNo, section,
     school: header.school, title: effTopics.join(" + "),
+    fontPrefs: loadFontPrefs(),
   });
 
   // الورقة تفتح فورًا والأقسام تنطلب معًا وتمتلئ كلما وصل قسم. خدمة
@@ -943,7 +1113,7 @@ export function App() {
     if (keys.includes("tail")) {
       void attempt("tail", () => api.generateTail(args),
         () => ({ ...localTail(args.topics, args.chapter, args.lessonType), cached: false }))
-        .then((t) => settle("tail", true, { evaluation: t.evaluation, homework: t.homework }, t.cached));
+        .then((t) => settle("tail", true, { homework: t.homework }, t.cached));
     }
     groups.forEach((grp, i) => {
       if (!keys.includes(`p${i}`)) return;
@@ -970,7 +1140,7 @@ export function App() {
     }
     const labels: Record<string, string> = { head: "العنوان والهدف الخاص والأهداف السلوكية" };
     groups.forEach((g, i) => { labels[`p${i}`] = `تنفيذ: ${g.join("، ")}`; });
-    labels.tail = "التقويم والواجب البيتي";
+    labels.tail = "الواجب البيتي";
     const keys = ["head", ...groups.map((_, i) => `p${i}`), "tail"];
     const first = chapterTopics.indexOf(effTopics[0] ?? "");
     const g: GenState = {
@@ -989,9 +1159,12 @@ export function App() {
     setNotice("");
     openPlan({
       id: null, grade, chapter, date, queueStart: manual ? undefined : ptr, queueMax: chapterTopics.length,
-      // الوسائل والمقدمة وطرائق التدريس حاضرة من أول لحظة (v1.6.0)
+      // الوسائل والمقدمة وطرائق التدريس حاضرة من أول لحظة (v1.6.0)،
+      // والتقويم ويّاها من v1.10.0: أسئلة وزارية حقيقية من بنك raad
+      // مطابقة لمواضيع الدرس وفصله، لا مولّدة ولا منتظرة خدمة كتابة
       data: { ...baseData(), objectives: ["", "", "", "", ""],
         aids: localAids(effTopics, chapter, lessonType),
+        evaluation: buildEvaluation(grade, chapter, effTopics, 0).text, evalVariant: 0,
         intro: localIntro(effTopics, chapter, lessonType, first > 0 ? chapterTopics[first - 1] : undefined) },
     });
     setGen(g);
@@ -1018,6 +1191,13 @@ export function App() {
   /** كتابة جديدة مختلفة لنفس المواضيع: تتجاوز التخزين المؤقت وتحدّثه. */
   const rewriteFresh = () => {
     if (!gen || gen.pending.length) return;
+    // التقويم ما ينكتب من جديد بالذكاء: مجموعة وزارية أخرى من البنك
+    setPlan((prev) => {
+      if (!prev) return prev;
+      const variant = (prev.data.evalVariant ?? 0) + 1;
+      return { ...prev, data: { ...prev.data, evalVariant: variant,
+        evaluation: buildEvaluation(prev.grade, prev.chapter, prev.data.topics, variant).text } };
+    });
     const keys = Object.keys(gen.labels);
     const fresh: GenState = { ...gen, pending: keys, done: [], failed: [], timings: {},
       cachedKeys: [], reasons: {}, retrying: [], parts: gen.groups.map(() => null),
@@ -1040,7 +1220,7 @@ export function App() {
         .filter((x): x is { i: number; p: NonNullable<ReturnType<typeof byId.get>> } => !!x?.p);
       if (!ordered.length) throw new Error("خطط الفصل ما انلقت بالمكتبة");
       const plans: Plan[] = ordered.map(({ p }) => ({ id: p.id, grade: p.grade, chapter: p.chapter, date: p.lessonDate, data: p.data }));
-      const { blob, pages, pageCounts } = await buildPdf(plans, header, fontId,
+      const { blob, pages, pageCounts } = await buildPdf(plans, header, fontId, fontSize,
         (done, total, bytes) => setBatchMsg(`دا أجهّز أوراق الفصل… خطة ${done} من ${total} · ${fmtSize(bytes)} لحد هسه`));
       const text = plans.map((pl, i) => `===== الخطة ${i + 1} من ${plans.length} =====\n${planToText(pl, header.school)}`).join("\n\n");
       const full = ordered.length === job.groups.length;
@@ -1076,7 +1256,7 @@ export function App() {
     setBatch(job); setBatchMsg(""); setBatchFile(null);
       logEvent(`بدء ${job.kind === "week" ? "خطة أسبوع" : "فصل كامل"}: ${job.groups.length} خطط بمسبح أقسام`);
     type Draft = { head?: { title: string; specialGoal: string; objectives: string[] };
-      tail?: { evaluation: string; homework: string }; parts: (string | null)[]; left: number; stopped: boolean };
+      tail?: { homework: string }; parts: (string | null)[]; left: number; stopped: boolean };
     const drafts = new Map<number, Draft>();
     const tasks: (() => Promise<void>)[] = [];
     let saveChain: Promise<void> = Promise.resolve();
@@ -1098,7 +1278,10 @@ export function App() {
         aids: localAids(group, job.chapter, type),
         intro: localIntro(group, job.chapter, type, offset > 0 ? job.topics[offset - 1] : undefined),
         presentation: d.parts.filter(Boolean).join("\n"),
-        evaluation: d.tail.evaluation, homework: d.tail.homework,
+        // تقويم كل خطة فصل وزاري من البنك لمجموعتها (v1.10.0)
+        evaluation: buildEvaluation(job.grade, job.chapter, group, 0).text, evalVariant: 0,
+        fontPrefs: loadFontPrefs(),
+        homework: d.tail.homework,
         batchId: job.id,
         batchName: job.label ?? `فصل ${job.chapter} ${job.startIndex ? `من الموضوع ${job.startIndex + 1}` : "كامل"} — ${job.perPlan === 1 ? "موضوع" : job.perPlan === 2 ? "موضوعان" : `${job.perPlan} مواضيع`} بكل خطة`,
         batchIndex: i, batchTotal: job.groups.length,
@@ -1133,7 +1316,7 @@ export function App() {
             logEvent(`فصل كامل: تقديم المؤشر فشل بعد خطة ${i + 1} (${why})`);
           }
           void qc.invalidateQueries({ queryKey: ["all"] });
-          void renderPlanPages({ grade: job.grade, chapter: job.chapter, date: job.dates[i]!, data }, false, header, fontId).catch(() => undefined);
+          void renderPlanPages({ grade: job.grade, chapter: job.chapter, date: job.dates[i]!, data }, false, header, fontId, fontSize).catch(() => undefined);
           logEvent(`فصل كامل: انحفظت خطة ${i + 1} من ${job.groups.length}`);
         } catch (e) {
           commit({ failed: [...new Set([...job.failed, i])],
@@ -1478,6 +1661,8 @@ export function App() {
         headerState={headerState}
         fontId={fontId}
         onFont={setFontId}
+        fontSize={fontSize}
+        onFontSize={setFontSize}
         backLabel={previewReturn ? "رجوع لمعاينة الفصل" : undefined}
         onBack={() => {
           genId.current += 1; setGen(null); setRestoredNotice("");
@@ -1514,7 +1699,7 @@ export function App() {
               <p className="text-[22px] font-bold leading-snug">خطة درس الغد،<br />بثلاث خطوات.</p>
               <p className="mt-1 text-[13px] text-white/65">الثالث متوسط والسادس العلمي · على فورمتك الرسمية</p>
             </div>
-            <span className="shrink-0 rounded-full bg-[#c6e265] px-2.5 py-1 text-[11px] font-bold text-[#0b3b39]" dir="ltr">v1.9.0</span>
+            <span className="shrink-0 rounded-full bg-[#c6e265] px-2.5 py-1 text-[11px] font-bold text-[#0b3b39]" dir="ltr">v1.10.0</span>
           </div>
           <nav className="mt-4 flex gap-1 rounded-2xl bg-white/10 p-1" aria-label="أقسام البرنامج">
             {([["new", "خطة جديدة"], ["saved", `خططي${all.data ? ` (${all.data.plans.length})` : ""}`], ["samples", "النموذجان"]] as const).map(([v, l]) => (
@@ -1998,6 +2183,7 @@ export function App() {
             trash={all.data?.trash ?? []}
             header={header}
             fontId={fontId}
+            fontSize={fontSize}
             loading={all.isPending}
             onOpen={(pl) => { setGen(null); openPlan({ id: pl.id, grade: pl.grade, chapter: pl.chapter, date: pl.lessonDate, data: pl.data }); }}
             onCopy={(pl) => copyPlan.mutate(pl)}
@@ -2039,11 +2225,11 @@ export function App() {
             <Type size={17} className="text-[var(--accent)]" />
             خط البرنامج والورقة
             <span className="min-w-0 truncate text-xs font-normal text-[var(--dim)]">
-              {fontChoice(fontId).label} — غيّره من هنا
+              {fontChoice(fontId).label} · {fontSize} نقطة — غيّره من هنا
             </span>
             <ChevronDown size={18} className="ms-auto shrink-0 transition-transform group-open:rotate-180" />
           </summary>
-          <FontSettings fontId={fontId} onChange={setFontId} />
+          <FontSettings fontId={fontId} onChange={setFontId} fontSize={fontSize} onFontSize={setFontSize} />
         </details>
 
         <details className="group mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-1">
@@ -2268,6 +2454,9 @@ export function App() {
           index={groupPreview.index}
           header={header}
           fontId={fontId}
+          onFont={setFontId}
+          fontSize={fontSize}
+          onFontSize={setFontSize}
           onIndex={(i) => setGroupPreview((v) => (v ? { ...v, index: i } : v))}
           onClose={() => setGroupPreview(null)}
           onHeader={updateHeader}
@@ -2291,8 +2480,8 @@ type SavedPlan = { id: number; grade: number; chapter: string; title: string; le
  * تحديد متعدد (أو كل ما بين خطتين)، ترتيب الصفحات بالأسهم، ثم ملف
  * واحد يُشارك لواتساب أو تيليغرام أو يُنزَّل.
  */
-function SavedPlans({ plans: allPlans, trash, header, fontId, loading, onOpen, onCopy, onDelete, onToggleFavorite, onRestore, onRestoreLast, onDeleteForever, onEmptyTrash, onPreviewGroup }: {
-  plans: SavedPlan[]; trash: TrashRow[]; header: SheetHeader; fontId: FontId; loading: boolean;
+function SavedPlans({ plans: allPlans, trash, header, fontId, fontSize, loading, onOpen, onCopy, onDelete, onToggleFavorite, onRestore, onRestoreLast, onDeleteForever, onEmptyTrash, onPreviewGroup }: {
+  plans: SavedPlan[]; trash: TrashRow[]; header: SheetHeader; fontId: FontId; fontSize: number; loading: boolean;
   onOpen: (p: SavedPlan) => void; onCopy: (p: SavedPlan) => void; onDelete: (id: number) => void;
   onToggleFavorite: (id: number) => void; onRestore: (id: number) => void; onRestoreLast: () => void;
   onDeleteForever: (id: number) => void; onEmptyTrash: () => void;
@@ -2397,9 +2586,9 @@ function SavedPlans({ plans: allPlans, trash, header, fontId, loading, onOpen, o
   // وبفحص الملف بشرائح، والذواكر محدودة البايتات أصلًا.
   const prepTarget = chosen.length ? chosen : plans.length <= 16 ? byDate : [];
   const prepKey = useMemo(
-    () => (prepTarget.length ? pdfKey(asPlans(prepTarget), header, fontId) : ""),
+    () => (prepTarget.length ? pdfKey(asPlans(prepTarget), header, fontId, fontSize) : ""),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [JSON.stringify(prepTarget.map((x) => x.id)), JSON.stringify(header), plans, fontId],
+    [JSON.stringify(prepTarget.map((x) => x.id)), JSON.stringify(header), plans, fontId, fontSize],
   );
   useEffect(() => {
     if (!prepKey || !prepTarget.length) { setPrep(null); return; }
@@ -2409,7 +2598,7 @@ function SavedPlans({ plans: allPlans, trash, header, fontId, loading, onOpen, o
     const t = setTimeout(() => {
       const list = asPlans(prepTarget);
       setPrep({ label: chosen.length ? "دا أجهّز ملف المحدد بالخلفية…" : "دا أجهّز أوراقك بالخلفية…", done: 0, total: list.length, bytes: 0 });
-      buildPdf(list, header, fontId, (done, total, bytes) => {
+      buildPdf(list, header, fontId, fontSize, (done, total, bytes) => {
         if (!dead) setPrep((v) => (v ? { ...v, done, total, bytes } : v));
       }).then((r) => {
         const kept = readyRef.current.set(prepKey, r, r.blob.size + prepKey.length * 2);
@@ -2434,9 +2623,9 @@ function SavedPlans({ plans: allPlans, trash, header, fontId, loading, onOpen, o
     setBusy(`${busyKey}:${intent}`); setMsg("");
     try {
       const list = asPlans(snapshot);
-      const ready = readyRef.current.get(pdfKey(list, header, fontId));
+      const ready = readyRef.current.get(pdfKey(list, header, fontId, fontSize));
       if (!ready) setProgress({ label: `دا أجهّز ${sheetsLabel(snapshot.length)} بملف واحد…`, done: 0, total: snapshot.length, bytes: 0 });
-      const { blob, pages, pageCounts } = ready ?? await buildPdf(list, header, fontId,
+      const { blob, pages, pageCounts } = ready ?? await buildPdf(list, header, fontId, fontSize,
         (done, total, bytes) => setProgress({ label: "دا أرسم الأوراق وأضغطها…", done, total, bytes }));
       const grades = [...new Set(snapshot.map((x) => x.grade))];
       const who = grades.length === 1 ? CURRICULUM[grades[0]!]!.label : "الأحياء";
@@ -3142,12 +3331,13 @@ function AnnualPanel({ files }: { files: { id: number; grade: number; name: stri
   );
 }
 
-function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialScroll, onScrollConsumed, onChange, header, onHeader, headerState, fontId, onFont, onBack, onNext, onRewrite, backLabel }: {
+function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialScroll, onScrollConsumed, onChange, header, onHeader, headerState, fontId, onFont, fontSize, onFontSize, onBack, onNext, onRewrite, backLabel }: {
   plan: Plan; gen: GenState | null; mode: "edit" | "preview"; onMode: (m: "edit" | "preview") => void;
   restoredNotice: string; initialScroll: number; onScrollConsumed: () => void;
   onChange: React.Dispatch<React.SetStateAction<Plan | null>>;
   header: SheetHeader; onHeader: (h: SheetHeader) => void; headerState: string;
   fontId: FontId; onFont: (id: FontId) => void;
+  fontSize: number; onFontSize: (v: number) => void;
   onBack: () => void; onNext: () => void; onRewrite: () => void; backLabel?: string;
 }) {
   // ورقة مستعادة ترجع لموضع تمريرها، وورقة فُتحت هسه تبدأ من الأعلى.
@@ -3175,7 +3365,7 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
   const pendingKeys = new Set<string>();
   for (const k of gen?.pending ?? []) {
     if (k === "head") ["title", "specialGoal", "objectives"].forEach((x) => pendingKeys.add(x));
-    else if (k === "tail") ["evaluation", "homework"].forEach((x) => pendingKeys.add(x));
+    else if (k === "tail") pendingKeys.add("homework");
     else pendingKeys.add("presentation");
   }
   const qc = useQueryClient();
@@ -3274,11 +3464,11 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
   const [renderError, setRenderError] = useState("");
   const [printOpen, setPrintOpen] = useState(false);
   const renderedRef = useRef<RenderedPlan | null>(null);
-  const currentKey = planKey(plan, header, fontId);
+  const currentKey = planKey(plan, header, fontId, fontSize);
   useEffect(() => {
     let dead = false;
     const t = setTimeout(() => {
-      renderPlanPages(plan, true, header, fontId).then((r) => {
+      renderPlanPages(plan, true, header, fontId, fontSize).then((r) => {
         if (dead) { releaseRendered(r); return; }
         releaseRendered(renderedRef.current);
         renderedRef.current = r;
@@ -3306,8 +3496,8 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
     return () => { dead = true; clearTimeout(t); };
   }, [rendered, currentKey, writing]);
   const ensureRendered = async (): Promise<RenderedPlan> => {
-    if (renderedRef.current?.key === planKey(plan, header, fontId)) return renderedRef.current;
-    const r = await renderPlanPages(plan, true, header, fontId);
+    if (renderedRef.current?.key === planKey(plan, header, fontId, fontSize)) return renderedRef.current;
+    const r = await renderPlanPages(plan, true, header, fontId, fontSize);
     releaseRendered(renderedRef.current);
     renderedRef.current = r;
     setRendered(r);
@@ -3383,11 +3573,12 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
   };
 
   const regenerate = useMutation({
-    mutationFn: (section: SectionKey) => {
+    // التقويم برا إعادة الصياغة بالذكاء (v1.10.0): بدائله وزارية من البنك
+    mutationFn: (section: Exclude<SectionKey, "evaluation">) => {
       setRegen(section);
       return aiSection(() => api.regenerateSection({
         grade: plan.grade, chapter: plan.chapter, topics: d.topics, lessonType: d.lessonType, section,
-        current: section === "objectives" ? d.objectives.join("\n") : String(d[section] ?? ""),
+        current: (section === "objectives" ? d.objectives.join("\n") : String(d[section] ?? "")).slice(0, 8000),
       }), { attempts: 1, hedge: false, timeoutMs: 15_000 }).then((r) => ({ section, ...r }));
     },
     onSuccess: ({ section, text, objectives }) => {
@@ -3421,7 +3612,184 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
     setBusy("");
   };
 
-  const sectionBtn = (s: SectionKey, label: string) => (
+  // بدائل كل مرحلة بالخطة (v1.10.0، طلب raad): أكثر من سؤال
+  // تقويم وأكثر من شرح وأكثر من مقدمة بمنطوق وسياق آخر، يختار
+  // البديل فينحفظ ويظهر بالمعاينة والطباعة وPDF مثل أي تعديل
+  const [altOpen, setAltOpen] = useState<SectionKey | null>(null);
+  const [altText, setAltText] = useState("");
+  const [altBusy, setAltBusy] = useState(false);
+  const [altCount, setAltCount] = useState(0);
+  const aiAlternative = async (section: Exclude<SectionKey, "evaluation">) => {
+    setAltBusy(true); setAltText("");
+    try {
+      const r = await aiSection(() => api.regenerateSection({
+        grade: plan.grade, chapter: plan.chapter, topics: d.topics, lessonType: d.lessonType, section,
+        current: String(d[section] ?? "").slice(0, 8000),
+      }), { attempts: 3, timeoutMs: 135_000 });
+      setAltText(r.text);
+    } catch {
+      setMsg("البديل بالذكاء ما وصل هسه. جرّب البديل الفوري أو أعد المحاولة بعد شوية.");
+    }
+    setAltBusy(false);
+  };
+  const altPreview = (apply: (text: string) => void) => altText ? (
+    <div className="mt-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--surface)] px-3 py-2.5">
+      <p className="text-[12px] font-bold text-[var(--dim)]">البديل المقترح — قارنه بالحالي قبل الاعتماد:</p>
+      <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{altText}</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" className={`${btnPrimary} min-h-[44px]`}
+          onClick={() => { apply(altText); setAltText(""); setMsg("اناعتمد البديل وانحفظ ويّا الخطة."); }}>
+          <Check size={15} /> اعتماد هذا البديل
+        </button>
+        <button type="button" className={`${btn} min-h-[44px]`} onClick={() => setAltText("")}>إلغاء</button>
+      </div>
+    </div>
+  ) : null;
+  const altPanel = (key: SectionKey) => {
+    if (altOpen !== key) return null;
+    const box = "mt-2 rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-3";
+    if (key === "evaluation") {
+      const variant = d.evalVariant ?? 0;
+      const info = buildEvaluation(plan.grade, plan.chapter, d.topics, variant);
+      const lines = d.evaluation.split("\n").map((x) => x.trim()).filter(Boolean);
+      const applySet = (v: number) => {
+        set({ evalVariant: v, evaluation: buildEvaluation(plan.grade, plan.chapter, d.topics, v).text });
+        setMsg("تبدّلت مجموعة التقويم بمجموعة وزارية أخرى من بنكك، وانحفظت ويّا الخطة.");
+      };
+      return (
+        <div className={box} role="group" aria-label="بدائل أسئلة التقويم الوزارية">
+          <p className="text-[13px] leading-relaxed">
+            <b>أسئلة وزارية حقيقية من بنكك</b>، كل سؤال موسوم بسنتِه ودوره: {info.matchedCount} مطابقة
+            لمواضيع الدرس، و{info.chapterCount} بفصل {plan.chapter} كله
+            {plan.grade === 3 ? " (الثالث على اعتمادك: وزاري ٢٠٢٥ و٢٠٢٦ فقط)" : ""}.
+            {info.usedMatched < 5 && info.matchedCount > 0
+              ? ` المطابق لمواضيع الدرس ${info.usedMatched} من ٥، والباقي من نفس الفصل.`
+              : info.matchedCount === 0
+                ? " ما في سؤال وزاري مطابق لهذا الموضوع بالبنك، فالمجموعة من نفس الفصل."
+                : ""}
+          </p>
+          {!/وزاري/.test(d.evaluation) && (
+            <p className="mt-1.5 rounded-xl bg-[#7a1f1f]/10 px-3 py-2 text-[13px] leading-relaxed">
+              التقويم الحالي ما بيه أسئلة موسومة وزارية (خطة قديمة أو مكتوب يدويًا). استبدله بمجموعة وزارية من البنك:
+            </p>
+          )}
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <button type="button" className={`${btnPrimary} min-h-[46px]`} onClick={() => applySet(variant + 1)}>
+              <RefreshCw size={15} /> مجموعة وزارية أخرى
+            </button>
+            {variant > 0 && (
+              <button type="button" className={`${btn} min-h-[46px]`} onClick={() => applySet(0)}>
+                رجّع المجموعة الأولى
+              </button>
+            )}
+          </div>
+          {lines.length > 0 && (
+            <>
+              <p className="mt-3 text-[12px] font-bold text-[var(--dim)]">أو بدّل سؤالًا واحدًا بسؤال وزاري آخر:</p>
+              <ol className="mt-1.5 space-y-1.5">
+                {lines.map((line, i) => (
+                  <li key={i} className="flex items-start gap-2 rounded-xl bg-[var(--surface)] px-3 py-2">
+                    <span className="min-w-0 flex-1 text-[13px] leading-relaxed">{line}</span>
+                    <button type="button" aria-label={`بدّل سؤال التقويم ${i + 1} بسؤال وزاري آخر`}
+                      className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] px-2.5 text-xs font-bold"
+                      onClick={() => {
+                        const alt = alternativeEvalQuestion(plan.grade, plan.chapter, d.topics, d.evaluation, variant * 7 + altCount + i);
+                        if (!alt) { setMsg("ما بقى سؤال وزاري آخر بالفصل خارج المجموعة الحالية."); return; }
+                        setAltCount((n) => n + 1);
+                        const next = [...lines];
+                        next[i] = `${i + 1}- ${alt.q} (${alt.tag})`;
+                        set({ evaluation: next.join("\n") });
+                      }}>
+                      <RefreshCw size={13} /> بدّل
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+        </div>
+      );
+    }
+    if (key === "intro") {
+      const all = CURRICULUM[plan.grade]?.chapters.find((c) => c.name === plan.chapter)?.topics ?? [];
+      const first = all.indexOf(d.topics[0] ?? "");
+      const variants = introVariants(d.topics, plan.chapter, d.lessonType, first > 0 ? all[first - 1] : undefined);
+      return (
+        <div className={box} role="group" aria-label="بدائل المقدمة">
+          <p className="text-[13px] font-bold">مقدمات بديلة بمنطوق وسياق آخر — اضغط وحدة تعتمدها:</p>
+          <div className="mt-2 space-y-1.5">
+            {variants.map((v, i) => (
+              <button key={i} type="button" aria-label={`اعتماد المقدمة البديلة ${i + 1}`}
+                aria-pressed={v === d.intro}
+                onClick={() => { set({ intro: v }); setMsg("اناعتمدت المقدمة البديلة وانحفظت ويّا الخطة."); }}
+                className={`block w-full rounded-xl px-3 py-2.5 text-right text-[13px] leading-relaxed ${v === d.intro ? "bg-[#c6e265]/30 outline outline-1 outline-[var(--accent)]" : "bg-[var(--surface)]"}`}>
+                {v === d.intro && <b className="mb-0.5 block text-[11px]">الحالية ✓</b>}
+                {v}
+              </button>
+            ))}
+          </div>
+          <button type="button" disabled={altBusy} className={`${btn} mt-2.5 min-h-[46px]`}
+            onClick={() => void aiAlternative("intro")}>
+            {altBusy ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />} مقدمة بديلة بالذكاء
+          </button>
+          {altPreview((text) => set({ intro: text }))}
+        </div>
+      );
+    }
+    if (key === "presentation") {
+      return (
+        <div className={box} role="group" aria-label="بدائل شرح تنفيذ الدرس">
+          <p className="text-[13px] leading-relaxed">
+            شرح بديل بمنطوق وسياق آخر لنفس المواضيع. الفوري يجهز لحظته، وبديل الذكاء ياخذ وقته؛
+            الاثنين ينعرضان قبل الاعتماد فما يضيع شرحك الحالي إلا بضغطتك.
+          </p>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <button type="button" className={`${btnPrimary} min-h-[46px]`}
+              onClick={() => {
+                const v = altCount + 1;
+                setAltCount(v);
+                setAltText(d.topics.map((t, i) =>
+                  localPart([t], plan.chapter, d.lessonType, i, d.topics.length, v)).join("\n"));
+              }}>
+              <RefreshCw size={15} /> شرح بديل فوري
+            </button>
+            <button type="button" disabled={altBusy} className={`${btn} min-h-[46px]`}
+              onClick={() => void aiAlternative("presentation")}>
+              {altBusy ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />} شرح بديل بالذكاء
+            </button>
+          </div>
+          {altPreview((text) => set({ presentation: text }))}
+        </div>
+      );
+    }
+    if (key === "homework") {
+      const variants = homeworkVariants(d.topics, d.lessonType);
+      return (
+        <div className={box} role="group" aria-label="بدائل الواجب البيتي">
+          <p className="text-[13px] font-bold">واجبات بديلة — اضغط واحدًا تعتمده:</p>
+          <div className="mt-2 space-y-1.5">
+            {variants.map((v, i) => (
+              <button key={i} type="button" aria-label={`اعتماد الواجب البديل ${i + 1}`}
+                aria-pressed={v === d.homework}
+                onClick={() => { set({ homework: v }); setMsg("اناعتمد الواجب البديل وانحفظ ويّا الخطة."); }}
+                className={`block w-full rounded-xl px-3 py-2.5 text-right text-[13px] leading-relaxed ${v === d.homework ? "bg-[#c6e265]/30 outline outline-1 outline-[var(--accent)]" : "bg-[var(--surface)]"}`}>
+                {v === d.homework && <b className="mb-0.5 block text-[11px]">الحالي ✓</b>}
+                {v}
+              </button>
+            ))}
+          </div>
+          <button type="button" disabled={altBusy} className={`${btn} mt-2.5 min-h-[46px]`}
+            onClick={() => void aiAlternative("homework")}>
+            {altBusy ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />} واجب بديل بالذكاء
+          </button>
+          {altPreview((text) => set({ homework: text }))}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const sectionBtn = (s: Exclude<SectionKey, "evaluation">, label: string) => (
     <button type="button" aria-label={`أعد صياغة ${label}`} disabled={!!regen || pendingKeys.has(s)}
       onClick={() => regenerate.mutate(s)}
       className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs font-medium text-[var(--dim)] disabled:opacity-40">
@@ -3430,14 +3798,36 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
   );
   const field = (label: string, key: SectionKey, rows: number, hint?: string) => (
     <div>
-      <div className="mb-1 flex items-center justify-between">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <label htmlFor={`f-${key}`} className="text-sm font-bold">{label}</label>
-        {sectionBtn(key, label)}
+        <span className="flex items-center gap-1.5">
+          {(key === "intro" || key === "presentation" || key === "evaluation" || key === "homework") && (
+            <button type="button" aria-label={`بدائل ${label}`} aria-expanded={altOpen === key}
+              disabled={pendingKeys.has(key)}
+              onClick={() => { setAltOpen(altOpen === key ? null : key); setAltText(""); }}
+              className={`inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold disabled:opacity-40 ${altOpen === key ? "bg-[var(--accent)] text-[var(--on-accent)]" : "border border-[var(--accent)]/50 bg-[#c6e265]/25 text-[var(--text)]"}`}>
+              <Layers size={13} /> {key === "evaluation" ? "بدائل وزارية" : "بدائل"}
+            </button>
+          )}
+          {key !== "evaluation" && sectionBtn(key, label)}
+        </span>
       </div>
-      <textarea id={`f-${key}`} rows={rows} value={String(d[key] ?? "")}
+      <textarea {...(key === "presentation" ? FIELDS.savePlan.data.presentation
+        : key === "evaluation" ? FIELDS.savePlan.data.evaluation
+        : key === "intro" ? FIELDS.savePlan.data.intro
+        : key === "homework" ? FIELDS.savePlan.data.homework
+        : key === "aids" ? FIELDS.savePlan.data.aids
+        : FIELDS.savePlan.data.specialGoal)} id={`f-${key}`} rows={rows} value={String(d[key] ?? "")}
         placeholder={pendingKeys.has(key) ? "دا ينكتب…" : hint} disabled={pendingKeys.has(key)}
         onChange={(e) => set({ [key]: e.target.value } as Partial<PlanData>)}
         className={`${input} leading-relaxed disabled:opacity-60`} />
+      {key === "evaluation" && (
+        <p className="mt-1 text-[12px] leading-relaxed text-[var(--dim)]">
+          أسئلة وزارية حقيقية من بنكك موسومة بسنتها ودورها، مطابقة لمواضيع الدرس وفصله.
+          بدّل المجموعة أو سؤالًا واحدًا من «بدائل وزارية»، وتكدر تعدّل النص يدويًا هم.
+        </p>
+      )}
+      {altPanel(key)}
     </div>
   );
 
@@ -3561,6 +3951,24 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
           )}
         </button>
 
+        <FontBar fontId={fontId} onFont={onFont} fontSize={fontSize} onFontSize={onFontSize} />
+        <details className="group no-print mt-2 rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-1">
+          <summary className="flex min-h-[48px] cursor-pointer list-none items-center gap-2 py-2 text-sm font-bold [&::-webkit-details-marker]:hidden">
+            <Type size={16} className="text-[var(--accent)]" />
+            خطوط الترويسة والعناوين والتذييل
+            <span className="min-w-0 truncate text-xs font-normal text-[var(--dim)]">
+              نوع وحجم مستقل لكل وحدة بهاي الخطة
+            </span>
+            <ChevronDown size={16} className="ms-auto shrink-0 transition-transform group-open:rotate-180" />
+          </summary>
+          <SheetFontSettings prefs={d.fontPrefs ?? {}} bodyFontId={fontId} bodyFontSize={fontSize}
+            onChange={(p) => {
+              set({ fontPrefs: p });
+              storeSet(FONT_PREFS_KEY, JSON.stringify(p));
+              logEvent("تبدّلت خطوط الترويسة والعناوين والتذييل لهاي الخطة");
+            }} />
+        </details>
+
         {mode === "edit" ? (
           <section className="no-print mt-4 space-y-4">
             <details className="group rounded-[20px] border border-[var(--border)] bg-[var(--surface)] px-4 py-1">
@@ -3579,11 +3987,11 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
                 <Type size={16} className="text-[var(--accent)]" />
                 خط البرنامج والورقة
                 <span className="min-w-0 truncate text-xs font-normal text-[var(--dim)]">
-                  {fontChoice(fontId).label} — غيّره من هنا
+                  {fontChoice(fontId).label} · {fontSize} نقطة — غيّره من هنا
                 </span>
                 <ChevronDown size={16} className="ms-auto shrink-0 transition-transform group-open:rotate-180" />
               </summary>
-              <FontSettings fontId={fontId} onChange={onFont} />
+              <FontSettings fontId={fontId} onChange={onFont} fontSize={fontSize} onFontSize={onFontSize} />
             </details>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               <label className="text-xs font-bold text-[var(--dim)]">اسم المدرسة
@@ -3657,6 +4065,53 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
             {field("تنفيذ الدرس (العرض)", "presentation", 10)}
             {field("التقويم", "evaluation", 6)}
             {field("الواجب البيتي", "homework", 3)}
+            <div>
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-bold">أقسام إضافية بصفحة الخطة</span>
+                <button type="button" disabled={(d.extraSections ?? []).length >= 6}
+                  onClick={() => set({ extraSections: [...(d.extraSections ?? []), { title: "", text: "" }] })}
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-[var(--accent)]/50 bg-[#c6e265]/25 px-2.5 py-1 text-xs font-bold disabled:opacity-40">
+                  <Plus size={13} /> أضف قسمًا
+                </button>
+              </div>
+              <p className="text-[12px] leading-relaxed text-[var(--dim)]">
+                كل صفحة الخطة قابلة للتعديل والإضافة: أضف قسمًا بعنوانك ونصك فينرسم بالورقة بعد الواجب البيتي وقبل الملاحظات،
+                وينحفظ ويّا الخطة ويطلع بالمعاينة والطباعة وPDF. الورقة تبقى صفحة واحدة ما دام النص يدخلها.
+              </p>
+              <div className="mt-2 space-y-3">
+                {(d.extraSections ?? []).map((x, i) => (
+                  <div key={i} className="rounded-2xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-3">
+                    <div className="flex items-center gap-2">
+                      <input {...FIELDS.savePlan.data.extraSections.title} value={x.title} aria-label={`عنوان القسم الإضافي ${i + 1}`}
+                        placeholder="عنوان القسم، مثل: نشاط صفي"
+                        onChange={(e) => set({ extraSections: (d.extraSections ?? []).map((y, j) => j === i ? { ...y, title: e.target.value } : y) })}
+                        className={`${input} font-bold`} />
+                      <button type="button" aria-label={`رفع القسم الإضافي ${i + 1}`} disabled={i === 0}
+                        onClick={() => {
+                          const xs = [...(d.extraSections ?? [])];
+                          [xs[i - 1], xs[i]] = [xs[i]!, xs[i - 1]!];
+                          set({ extraSections: xs });
+                        }}
+                        className="shrink-0 p-2 text-[var(--dim)] disabled:opacity-30"><ArrowUp size={16} /></button>
+                      <button type="button" aria-label={`تنزيل القسم الإضافي ${i + 1}`} disabled={i === (d.extraSections ?? []).length - 1}
+                        onClick={() => {
+                          const xs = [...(d.extraSections ?? [])];
+                          [xs[i + 1], xs[i]] = [xs[i]!, xs[i + 1]!];
+                          set({ extraSections: xs });
+                        }}
+                        className="shrink-0 p-2 text-[var(--dim)] disabled:opacity-30"><ArrowDown size={16} /></button>
+                      <button type="button" aria-label={`حذف القسم الإضافي ${i + 1}`}
+                        onClick={() => set({ extraSections: (d.extraSections ?? []).filter((_, j) => j !== i) })}
+                        className="shrink-0 p-2 text-[var(--dim)]"><Trash2 size={16} /></button>
+                    </div>
+                    <textarea {...FIELDS.savePlan.data.extraSections.text} rows={3} value={x.text} aria-label={`نص القسم الإضافي ${i + 1}`}
+                      placeholder="نص القسم…"
+                      onChange={(e) => set({ extraSections: (d.extraSections ?? []).map((y, j) => j === i ? { ...y, text: e.target.value } : y) })}
+                      className={`${input} mt-2 leading-relaxed`} />
+                  </div>
+                ))}
+              </div>
+            </div>
             <div>
               <label htmlFor="f-notes" className="mb-1 block text-sm font-bold">الملاحظات</label>
               <textarea {...FIELDS.savePlan.data.notes} id="f-notes" rows={2} value={d.notes} onChange={(e) => set({ notes: e.target.value })} className={`${input} leading-relaxed`} />
@@ -3738,6 +4193,7 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
       )}
       {printOpen && rendered && (
         <PrintPreview
+          fontBar={<FontBar dark fontId={fontId} onFont={onFont} fontSize={fontSize} onFontSize={onFontSize} />}
           rendered={rendered}
           extraIssues={printIssues.filter((i) => i.id === "writing")}
           title={d.title || plan.chapter}
@@ -3787,8 +4243,9 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
  * «تعديل هاي الورقة» يفتحها بالمحرر، والرجوع يرجع لنفس موضعها
  * هنا بتعديلها ظاهرًا بالصورة وبالملف.
  */
-function ChapterPreview({ name, plans, index, header, fontId, onIndex, onClose, onEditSheet, onHeader, onSheetChange }: {
+function ChapterPreview({ name, plans, index, header, fontId, onFont, fontSize, onFontSize, onIndex, onClose, onEditSheet, onHeader, onSheetChange }: {
   name: string; plans: Plan[]; index: number; header: SheetHeader; fontId: FontId;
+  onFont: (id: FontId) => void; fontSize: number; onFontSize: (v: number) => void;
   onIndex: (i: number) => void; onClose: () => void; onEditSheet: (i: number) => void;
   onHeader: (h: SheetHeader) => void; onSheetChange: (i: number, plan: Plan) => void;
 }) {
@@ -3809,9 +4266,9 @@ function ChapterPreview({ name, plans, index, header, fontId, onIndex, onClose, 
         if (dead) return;
         // ورقة انعدّلت من المعاينة نفسها (أو مدرسة تغيرت بالترويسة)
         // مفتاحها تغيّر فلازم تنرسم من جديد؛ «موجودة» وحدها ما تكفي
-        if (renderedRef.current[i]?.key === planKey(plans[i]!, header, fontId)) continue;
+        if (renderedRef.current[i]?.key === planKey(plans[i]!, header, fontId, fontSize)) continue;
         try {
-          const r = await renderPlanPages(plans[i]!, true, header, fontId);
+          const r = await renderPlanPages(plans[i]!, true, header, fontId, fontSize);
           if (dead) { releaseRendered(r); return; }
           releaseRendered(renderedRef.current[i] ?? null);
           setRendered((v) => v.map((x, j) => (j === i ? r : x)));
@@ -3822,7 +4279,7 @@ function ChapterPreview({ name, plans, index, header, fontId, onIndex, onClose, 
     })();
     return () => { dead = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, plans, header, fontId]);
+  }, [index, plans, header, fontId, fontSize]);
   useEffect(() => () => { renderedRef.current.forEach((r) => r && releaseRendered(r)); }, []);
 
   const plan = plans[index]!;
@@ -3837,7 +4294,7 @@ function ChapterPreview({ name, plans, index, header, fontId, onIndex, onClose, 
     const t0 = performance.now();
     setBusy(intent); setMsg("");
     try {
-      const { blob, pages, pageCounts } = await buildPdf(plans, header, fontId);
+      const { blob, pages, pageCounts } = await buildPdf(plans, header, fontId, fontSize);
       const text = plans.map((pl, i) => `===== الخطة ${i + 1} من ${plans.length} =====\n${planToText(pl, header.school)}`).join("\n\n");
       setFile(await readyFile(blob,
         `خطة ${name} - ${pages} صفحات.pdf`.replace(/[\\/:*?"<>|]/g, " ").slice(0, 110),
@@ -3871,6 +4328,7 @@ function ChapterPreview({ name, plans, index, header, fontId, onIndex, onClose, 
   return (
     <>
       <PrintPreview
+        fontBar={<FontBar dark fontId={fontId} onFont={onFont} fontSize={fontSize} onFontSize={onFontSize} />}
         rendered={current}
         extraIssues={[]}
         title={name}

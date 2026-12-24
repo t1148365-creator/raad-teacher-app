@@ -45,6 +45,8 @@ export const ACTION_FIELDS = {
     subtitle: { maxLength: 80 },
     leftExtra: { maxLength: 80 },
     school: { maxLength: 120 },
+    footerRight: { maxLength: 60 },
+    footerLeft: { maxLength: 60 },
     footerNote: { maxLength: 140 },
   },
   savePlan: {
@@ -54,7 +56,17 @@ export const ACTION_FIELDS = {
       lessonNo: { maxLength: 20 },
       subject: { maxLength: 40 },
       title: { maxLength: 600 },
+      specialGoal: { maxLength: 6000 },
+      aids: { maxLength: 3000 },
+      intro: { maxLength: 8000 },
+      presentation: { maxLength: 24000 },
+      evaluation: { maxLength: 8000 },
+      homework: { maxLength: 6000 },
       notes: { maxLength: 6000 },
+      extraSections: {
+        title: { maxLength: 80 },
+        text: { maxLength: 4000 },
+      },
     },
   },
 } as const;

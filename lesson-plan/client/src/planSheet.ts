@@ -24,7 +24,7 @@
  */
 import { ByteCache } from "./byteCache";
 import { CURRICULUM, METHODS, type PlanData } from "./data";
-import { DEFAULT_FONT_ID, fontChoice, waitForFont, type FontId } from "./fonts";
+import { DEFAULT_FONT_ID, DEFAULT_FONT_SIZE, FONT_CHOICES, clampFontSize, fontChoice, waitForFont, type FontChoice, type FontId } from "./fonts";
 import { pdfFromJpegs, type PdfPageImage } from "./pdfLite";
 
 export type SheetPlan = { grade: number; chapter: string; date: string; data: PlanData };
@@ -40,13 +40,24 @@ export type SheetHeader = {
   title: string; subtitle: string; leftExtra: string;
   /** اسم المدرسة الموحّد: يُعدَّل من الترويسة وينعكس على كل خطة */
   school: string;
-  /** سطر تذييل/توقيع موحّد اختياري يظهر أسفل خانتي المشرف داخل الإطار الأخضر */
+  /** تسميتا التذييل (v1.10.0): فارغ = «اسم المشرف:» و«التوقيع:» */
+  footerRight: string; footerLeft: string;
+  /** سطر تذييل/توقيع موحّد اختياري (تكييف التطبيق) يظهر أسفل خانتي
+   * المشرف داخل الإطار الأخضر؛ يبقى حتى ما يضيع ما حفظه raad قبل v1.10.0 */
   footerNote?: string;
 };
 export const DEFAULT_HEADER: SheetHeader = {
   right1: "جمهورية العراق", right2: "وزارة التربية", right3: "",
-  title: "الخطة اليومية", subtitle: "", leftExtra: "", school: "", footerNote: "",
+  title: "الخطة اليومية", subtitle: "", leftExtra: "", school: "",
+  footerRight: "", footerLeft: "", footerNote: "",
 };
+
+/** خط من اختيارات الخطة المستقلة، باحتياطي آمن إن القيمة قديمة
+ * أو غير معروفة: الترويسة أميري، والعناوين والتذييل خط الورقة. */
+export function resolveSheetFont(id: string | undefined, fallback: FontId): FontChoice {
+  return FONT_CHOICES.find((f) => f.id === id) ?? fontChoice(fallback);
+}
+const clampPt = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 export const weekday = (iso: string) =>
   iso ? new Intl.DateTimeFormat("ar-IQ-u-nu-latn", { weekday: "long" }).format(new Date(`${iso}T12:00:00`)) : "";
@@ -148,7 +159,7 @@ const STAGES: Density[] = [
   { marginX: 7.5, marginTop: 7, marginBottom: 6.5, line: 1.29, gap: 0.55, pad: 0.95, sectionGap: 0.6 },
   { marginX: 7, marginTop: 6.5, marginBottom: 6, line: 1.24, gap: 0.45, pad: 0.75, sectionGap: 0.45 },
 ];
-const BASE_PT = 11.5;
+// حجم البداية الافتراضي 11.5pt (DEFAULT_FONT_SIZE بـfonts.ts)، ويختاره raad فوق المعاينة
 /** حد القراءة الأدنى: دون 10pt ما نضغط الورقة أكثر، بل نقسّمها صفحتين */
 const MIN_PT = 10;
 
@@ -216,8 +227,17 @@ function layoutPlan(plan: SheetPlan, headerText: SheetHeader, pt: number, densit
   const contentW = PAGE.w - density.marginX * 2 - 6;
   const contentMm = PAGE.h - density.marginTop - density.marginBottom - 6;
   const lineMm = pt * PT_MM * density.line * lineFactor;
-  const headPt = pt + 0.7;
-  const headMm = headPt * PT_MM * Math.min(1.26, density.line) * lineFactor;
+  // خطوط مستقلة لهاي الخطة (v1.10.0): الترويسة الرسمية وعناوين
+  // الأقسام والتذييل، كل وحدة بنوعها وحجمها، والقياس يقرر
+  // الملاءمة أو الصفحتين مثل خط الجسم تمامًا فما ينقصّ شي
+  const prefs = d.fontPrefs ?? {};
+  const headerChoice = resolveSheetFont(prefs.headerFont, "amiri");
+  const HEADER_FONT = headerChoice.stack;
+  const headerScale = clampPt(prefs.headerSize ?? 18.5, 12, 26) / 18.5;
+  const titleChoice = resolveSheetFont(prefs.titleFont, fontId);
+  const headPt = clampPt(prefs.titleSize ?? pt + 0.7, 9, 18);
+  const headMm = headPt * PT_MM * Math.min(1.26, density.line) * (titleChoice.lineFactor ?? 1);
+  const footerPt = clampPt(prefs.footerSize ?? pt - 0.5, 8, 18);
   const setFont = (ctx: CanvasRenderingContext2D, size: number, weight: number, family = FONT) => {
     ctx.font = `${weight} ${(size * PT_MM * s).toFixed(1)}px ${family}`;
     ctx.direction = "rtl";
@@ -252,29 +272,29 @@ function layoutPlan(plan: SheetPlan, headerText: SheetHeader, pt: number, densit
       lines: wrap(clean, w, size, weight, undefined, family),
       size, weight, family, color,
       // أميري صواعدها ونوازلها طويلة، فسطرها يحتاج ارتفاعًا حقيقيًا،
-      // وسطر جسم الورقة بالترويسة يتبع معامل الخط المختار نفسه
-      lh: size * PT_MM * (family === AMIRI ? 1.38 : 1.3 * lineFactor),
+      // وخط الترويسة المختار يتبع معامل سطره هو
+      lh: size * PT_MM * (family === AMIRI ? 1.38 : 1.3 * (headerChoice.lineFactor ?? 1)),
     };
   };
   const blockH = (b: HeaderLine[]) => b.reduce((a, l) => a + l.lines.length * l.lh, 0);
   const rightBlock = [
-    headerLine(headerText.right1, rightW, 15, 700, AMIRI, GREEN),
-    headerLine(headerText.right2, rightW, 13.5, 700, AMIRI, GREEN),
-    headerLine(headerText.right3, rightW, 12, 700, AMIRI, "#33443a"),
+    headerLine(headerText.right1, rightW, 15 * headerScale, 700, HEADER_FONT, GREEN),
+    headerLine(headerText.right2, rightW, 13.5 * headerScale, 700, HEADER_FONT, GREEN),
+    headerLine(headerText.right3, rightW, 12 * headerScale, 700, HEADER_FONT, "#33443a"),
   ].filter((x): x is HeaderLine => !!x);
-  const centerTitle = headerLine(headerText.title, centerW, 18.5, 700, AMIRI, GREEN);
-  const centerSub = headerLine(headerText.subtitle, centerW, 10.5, 600, FONT, GOLD);
+  const centerTitle = headerLine(headerText.title, centerW, 18.5 * headerScale, 700, HEADER_FONT, GREEN);
+  const centerSub = headerLine(headerText.subtitle, centerW, 10.5 * headerScale, 600, HEADER_FONT, GOLD);
   const centerBlock = [centerTitle, centerSub].filter((x): x is HeaderLine => !!x);
   const leftBlock = [
     // المدرسة الفارغة تبقى تسميتها ظاهرة حتى يعرف raad وين يكتبها،
     // وقائمة المشاكل تنبّه عليها بنفس موضعها يسار الترويسة
-    headerLine(headerText.school.trim() || "اسم المدرسة:", leftW, 12, 700, FONT, headerText.school.trim() ? GREEN : "#8a968c"),
-    headerLine(`المادة: ${d.subject}`.trim(), leftW, 11, 600, FONT, INK),
-    headerLine(headerText.leftExtra, leftW, 10.5, 600, FONT, "#46534a"),
+    headerLine(headerText.school.trim() || "اسم المدرسة:", leftW, 12 * headerScale, 700, HEADER_FONT, headerText.school.trim() ? GREEN : "#8a968c"),
+    headerLine(`المادة: ${d.subject}`.trim(), leftW, 11 * headerScale, 600, HEADER_FONT, INK),
+    headerLine(headerText.leftExtra, leftW, 10.5 * headerScale, 600, HEADER_FONT, "#46534a"),
   ].filter((x): x is HeaderLine => !!x);
   // خط ذهبي تحت العنوان بعرضه هو، لا بعرض الورقة
   const ruleW = centerTitle
-    ? Math.min(centerW * 0.86, Math.max(...centerTitle.lines.map((l) => textW(l, centerTitle.size, centerTitle.weight, AMIRI))) + 12)
+    ? Math.min(centerW * 0.86, Math.max(...centerTitle.lines.map((l) => textW(l, centerTitle.size, centerTitle.weight, HEADER_FONT))) + 12)
     : 0;
   const ruleSpace = centerTitle ? 2.6 : 0;
   const centerH = blockH(centerBlock) + ruleSpace;
@@ -405,7 +425,11 @@ function layoutPlan(plan: SheetPlan, headerText: SheetHeader, pt: number, densit
   // أسفل الورقة خانتان قصيرتان بس (طلب raad 2026-12-21): انلغى التاريخ
   // وانقصر الشريط من 15 إلى 9.5 مم حتى تكفي الورقة A4 وحدة براحة
   const hasFooter = !!(headerText.footerNote && headerText.footerNote.trim());
-  const supervisorSeg: Segment = { kind: "supervisor", height: hasFooter ? 14.3 : 9.5, gapAfter: 0 };
+  const supervisorSeg: Segment = {
+    kind: "supervisor",
+    height: Math.max(9.5, footerPt * PT_MM * 1.35 + 4.2) + (hasFooter ? 4.8 : 0),
+    gapAfter: 0,
+  };
 
   type Item = { seg: Segment } | { key: string; title: string; lines: Line[] };
   const items: Item[] = [
@@ -419,6 +443,15 @@ function layoutPlan(plan: SheetPlan, headerText: SheetHeader, pt: number, densit
     { key: "presentation", title: "تنفيذ الدرس (العرض):", lines: paraLines(d.presentation, { subheads: true }) },
     { key: "evaluation", title: "التقويم:", lines: paraLines(d.evaluation) },
     { key: "homework", title: "الواجب البيتي:", lines: paraLines(d.homework) },
+    // أقسام أضافها raad بنفسه لصفحة الخطة (v1.10.0): تنرسم مثل
+    // بقية الأقسام بعنوانها ونصها، والفارغ منها ما يطلع بالورقة
+    ...(d.extraSections ?? [])
+      .filter((x) => x.title.trim() || x.text.trim())
+      .map((x, i) => ({
+        key: `extra${i}`,
+        title: x.title.trim() ? (x.title.trim().endsWith(":") ? x.title.trim() : `${x.title.trim()}:`) : "قسم إضافي:",
+        lines: paraLines(x.text),
+      })),
     { key: "notes", title: "الملاحظات:", lines: paraLines(d.notes, { minLines: 1 }) },
   ];
   const itemHeight = (it: Item) => "seg" in it ? it.seg.height : makeSection(it.key, it.title, it.lines).height;
@@ -534,8 +567,14 @@ function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, page
   const contentW = PAGE.w - density.marginX * 2 - 6;
   const xRight = contentX + contentW;
   const lineMm = pt * PT_MM * density.line * lineFactor;
-  const headPt = pt + 0.7;
-  const headMm = headPt * PT_MM * Math.min(1.26, density.line) * lineFactor;
+  const prefs = d.fontPrefs ?? {};
+  const titleChoice = resolveSheetFont(prefs.titleFont, fontId);
+  const TITLE_FONT = titleChoice.stack;
+  const headPt = clampPt(prefs.titleSize ?? pt + 0.7, 9, 18);
+  const headMm = headPt * PT_MM * Math.min(1.26, density.line) * (titleChoice.lineFactor ?? 1);
+  const footerChoice = resolveSheetFont(prefs.footerFont, fontId);
+  const FOOTER_FONT = footerChoice.stack;
+  const footerPt = clampPt(prefs.footerSize ?? pt - 0.5, 8, 18);
   const setFont = (size: number, weight: number, family = FONT) => {
     ctx.font = `${weight} ${(size * PT_MM * s).toFixed(1)}px ${family}`;
     ctx.direction = "rtl";
@@ -619,7 +658,7 @@ function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, page
       text("الفصل:", xRight - 2, cy, lineMm, pt, 700, GREEN);
       text(h.chapter, xRight - 2 - h.chapterLabelW, cy, lineMm, pt, 600, "#33443a");
     } else if (seg.kind === "continuation") {
-      text(`تكملة ${headerText.title.trim() || "الخطة اليومية"}`, xRight, y + 1, headMm, headPt, 700, GREEN);
+      text(`تكملة ${headerText.title.trim() || "الخطة اليومية"}`, xRight, y + 1, headMm, headPt, 700, GREEN, "right", TITLE_FONT);
       seg.titleLines.forEach((l, i) => text(l, xRight - 40, y + 1 + i * headMm, headMm, pt, 700));
       ctx.strokeStyle = GREEN;
       ctx.lineWidth = Math.max(1, 0.4 * s);
@@ -630,7 +669,7 @@ function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, page
     } else if (seg.kind === "section") {
       box(contentX, y, contentW, seg.height - seg.gapAfter);
       text(seg.continued ? `${seg.title.replace(/:$/, "")} (تكملة):` : seg.title,
-        xRight - 2.5, y + density.pad, headMm, headPt, 700, GREEN);
+        xRight - 2.5, y + density.pad, headMm, headPt, 700, GREEN, "right", TITLE_FONT);
       let ly = y + density.pad + headMm + 0.5;
       for (const l of seg.lines) {
         ly += l.gapBefore;
@@ -641,7 +680,7 @@ function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, page
       }
     } else if (seg.kind === "methods") {
       box(contentX, y, contentW, seg.height - seg.gapAfter);
-      text("طرائق التدريس:", xRight - 2.5, y + density.pad, headMm, headPt, 700, GREEN);
+      text("طرائق التدريس:", xRight - 2.5, y + density.pad, headMm, headPt, 700, GREEN, "right", TITLE_FONT);
       let ry = y + density.pad + headMm + 0.8;
       for (const row of seg.rows) {
         let cx = xRight - 2.5;
@@ -670,12 +709,12 @@ function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, page
       // يسار، بسطر منقّط طويل للكتابة اليدوية. التاريخ انلغى نهائيًا،
       // والخطط القديمة تنرسم بنفس الشريط الجديد لأن الرسم من المحتوى.
       const w = contentW / 2;
-      const boxH = 9.5;
-      ["اسم المشرف:", "التوقيع:"].forEach((label, i) => {
+      const boxH = seg.height - (headerText.footerNote?.trim() ? 4.8 : 0);
+      [headerText.footerRight.trim() || "اسم المشرف:", headerText.footerLeft.trim() || "التوقيع:"].forEach((label, i) => {
         const x = contentX + (1 - i) * w;
         box(x, y, w, boxH);
-        text(label, x + w - 2.5, y + 2.2, 5, pt - 0.5, 600, "#3c463f");
-        setFont(pt - 0.5, 600);
+        text(label, x + w - 2.5, y + 2.2, Math.max(5, footerPt * PT_MM * 1.3), footerPt, 600, "#3c463f", "right", FOOTER_FONT);
+        setFont(footerPt, 600, FOOTER_FONT);
         const labelW = ctx.measureText(label).width / s;
         ctx.strokeStyle = "#c3ccc0";
         ctx.lineWidth = Math.max(1, 0.22 * s);
@@ -707,7 +746,7 @@ function drawPage(plan: SheetPlan, headerText: SheetHeader, layout: Layout, page
           while (cut > 4 && widthOf(`${full.slice(0, cut).trimEnd()}…`, fSize) > maxW) cut -= 1;
           shown = `${full.slice(0, cut).trimEnd()}…`;
         }
-        text(shown, contentX + contentW / 2, y + 10.3, 4, fSize, 600, "#3c463f", "center");
+        text(shown, contentX + contentW / 2, y + boxH + 0.8, 4, fSize, 600, "#3c463f", "center", FOOTER_FONT);
       }
     }
     y += seg.height;
@@ -792,6 +831,10 @@ function inspect(plan: SheetPlan, layout: Layout, overflowMm: number, headerText
   if (!d.methods.length)
     add("methods", "error", "طرائق التدريس غير مختارة", "ما اخترت أي طريقة، فالحبوب كلها تطلع غير معلّمة.", "methods", "methods", true);
 
+  (d.extraSections ?? []).forEach((x, i) => {
+    if (x.title.trim() && !x.text.trim())
+      add(`extra-empty-${i}`, "warning", `قسم «${x.title.trim()}» فارغ`, "أضفت هذا القسم وعنوانه مكتوب بس نصه فارغ، فيطلع بالورقة صندوقًا فارغًا. اكتب نصه من «تعديل» أو احذف القسم.");
+  });
   if (layout.pages.length > 1)
     add("overflow", "warning",
       `النص أطول من ورقة واحدة — ${layout.pages.length} صفحات`,
@@ -817,8 +860,8 @@ export type RenderedPlan = {
   pt: number; overflowMm: number;
 };
 
-export const planKey = (plan: SheetPlan, header: SheetHeader = DEFAULT_HEADER, fontId: FontId = DEFAULT_FONT_ID) =>
-  JSON.stringify({ g: plan.grade, c: plan.chapter, d: plan.date, data: plan.data, h: header, f: fontId });
+export const planKey = (plan: SheetPlan, header: SheetHeader = DEFAULT_HEADER, fontId: FontId = DEFAULT_FONT_ID, fontSize: number = DEFAULT_FONT_SIZE) =>
+  JSON.stringify({ g: plan.grade, c: plan.chapter, d: plan.date, data: plan.data, h: header, f: fontId, s: clampFontSize(fontSize) });
 
 /**
  * ضغط صورة الصفحة. الدقة ما انمسّت (8 بكسل/مم = 203 نقطة بالبوصة،
@@ -854,6 +897,18 @@ function loadFonts(fontId: FontId): Promise<void> {
   }
   return p;
 }
+/** كل خطوط الورقة: الجسم والترويسة والعناوين والتذييل، حتى
+ * القياس والرسم يصيران على الخطوط نفسها اللي تطلع بالطباعة */
+async function loadSheetFonts(plan: SheetPlan, fontId: FontId): Promise<void> {
+  const prefs = plan.data.fontPrefs ?? {};
+  const ids = new Set<FontId>([
+    fontId,
+    resolveSheetFont(prefs.headerFont, "amiri").id,
+    resolveSheetFont(prefs.titleFont, fontId).id,
+    resolveSheetFont(prefs.footerFont, fontId).id,
+  ]);
+  await Promise.all([...ids].map((id) => loadFonts(id)));
+}
 
 /**
  * يرسم الخطة صفحات A4 نهائية: محاولات ملاءمة صفحة واحدة بمراحل مولّد
@@ -863,13 +918,14 @@ function loadFonts(fontId: FontId): Promise<void> {
  */
 export async function renderPlanPages(
   plan: SheetPlan, urls = true, header: SheetHeader = DEFAULT_HEADER, fontId: FontId = DEFAULT_FONT_ID,
+  fontSize: number = DEFAULT_FONT_SIZE,
 ): Promise<RenderedPlan> {
-  const key = planKey(plan, header, fontId);
+  const key = planKey(plan, header, fontId, fontSize);
   let core = renderCache.get(key);
   if (!core) {
     let pending = renderPending.get(key);
     if (!pending) {
-      pending = renderPlanCold(plan, header, key, fontId)
+      pending = renderPlanCold(plan, header, key, fontId, clampFontSize(fontSize))
         .then((fresh) => {
           renderPending.delete(key);
           renderCache.set(key, fresh, renderBytes(key, fresh));
@@ -953,13 +1009,17 @@ async function encodeIndexed(canvas: HTMLCanvasElement): Promise<PdfPageImage | 
   return { kind: "indexed", bytes, width: w, height: h, paletteHex: PALETTE_HEX };
 }
 
-async function renderPlanCold(plan: SheetPlan, header: SheetHeader, key: string, fontId: FontId) {
-  await loadFonts(fontId);
+async function renderPlanCold(plan: SheetPlan, header: SheetHeader, key: string, fontId: FontId, fontSize: number = DEFAULT_FONT_SIZE) {
+  await loadSheetFonts(plan, fontId);
   const measure = document.createElement("canvas").getContext("2d");
   if (!measure) throw new Error("تعذر تجهيز الورقة على هذا الجهاز");
-  const attempts: { pt: number; density: Density }[] = STAGES.map((density) => ({ pt: BASE_PT, density }));
+  // الحجم المختار سقف البداية، والنزول بعده يبقي الورقة صفحة واحدة
+  const basePt = clampFontSize(fontSize);
+  const attempts: { pt: number; density: Density }[] = STAGES.map((density) => ({ pt: basePt, density }));
   const tight = STAGES[STAGES.length - 1]!;
-  for (let pt = BASE_PT * 0.96; ; pt *= 0.95) {
+  // خطوات نزول دقيقة (0.2pt): الخطوة الخشنة كانت تخلي طلب حجم أكبر
+  // يطلّع خطًا فعليًا أصغر من طلب أصغر منه
+  for (let pt = basePt - 0.2; ; pt -= 0.2) {
     const size = Math.max(MIN_PT, Math.round(pt * 100) / 100);
     if (size >= (attempts[attempts.length - 1]?.pt ?? 0) - 0.01) break;
     attempts.push({ pt: size, density: tight });
@@ -974,7 +1034,7 @@ async function renderPlanCold(plan: SheetPlan, header: SheetHeader, key: string,
   }
   if (!layout) {
     // أطول من ورقة بأصغر خط مقروء: صفحات نظيفة بخط مريح بدل ضغط غير مقروء
-    layout = layoutPlan(plan, header, 11, STAGES[2]!, measure, fontId);
+    layout = layoutPlan(plan, header, Math.min(11, basePt), STAGES[2]!, measure, fontId);
   } else {
     overflowMm = 0;
   }

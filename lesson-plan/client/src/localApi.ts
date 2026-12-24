@@ -93,7 +93,6 @@ export type RegenerateSectionKey =
   | "aids"
   | "intro"
   | "presentation"
-  | "evaluation"
   | "homework";
 
 export type ScheduleConfig = {
@@ -457,6 +456,8 @@ function normalizeHeader(raw: unknown, fallbackSchool: string): SheetHeader | nu
     subtitle: str(obj.subtitle, ""),
     leftExtra: str(obj.leftExtra, ""),
     school: "school" in obj ? str(obj.school, "") : fallbackSchool,
+    footerRight: str(obj.footerRight, ""),
+    footerLeft: str(obj.footerLeft, ""),
     footerNote: str(obj.footerNote, ""),
   };
 }
@@ -1219,14 +1220,17 @@ export const localApi = {
 
   async generateTail(
     args: DraftArgs,
-  ): Promise<{ evaluation: string; homework: string; cached: boolean }> {
-    const cacheKey = hashKey(["tail", args.grade, args.chapter, args.topics, args.lessonType]);
+  ): Promise<{ homework: string; cached: boolean }> {
+    // التقويم برا الذكاء من v1.10.0: أسئلته وزارية حقيقية من بنك
+    // raad بالواجهة (ministerialEval.ts)، والذكاء للواجب البيتي وحده.
+    // مفتاح الكاش tail2 حتى ما ترجع صياغة قديمة بيها تقويم مخترع.
+    const cacheKey = hashKey(["tail2", args.grade, args.chapter, args.topics, args.lessonType]);
     if (!args.force) {
       const hit = getCachedValue(cacheKey, (v) => {
         if (!v || typeof v !== "object") return null;
-        const o = v as { evaluation?: unknown; homework?: unknown };
-        if (typeof o.evaluation === "string" && typeof o.homework === "string") {
-          return { evaluation: o.evaluation, homework: o.homework };
+        const o = v as { homework?: unknown };
+        if (typeof o.homework === "string" && o.homework.trim()) {
+          return { homework: o.homework };
         }
         return null;
       });
@@ -1238,7 +1242,7 @@ export const localApi = {
       return { ...localTail(args.topics, args.chapter, args.lessonType), cached: false };
     }
 
-    const prompt = `${lessonContext(args)}\n\nأعد JSON فقط بهذه المفاتيح: {"evaluation": string (خمسة أسئلة قصيرة مرقمة 1- إلى 5-، كل سؤال 12 كلمة كحد أقصى بسطر واحد، تغطي المواضيع كلها وبينها تعليل أو رسم إن ناسب), "homework": string (20 كلمة كحد أقصى، محدد من الكتاب أو أسئلة الفصل)}.${args.lessonType === "امتحان" ? " الحصة امتحان: التقويم أسئلة الامتحان نفسها." : ""}`;
+    const prompt = `${lessonContext(args)}\n\nأعد JSON فقط بهذه المفاتيح: {"homework": string (20 كلمة كحد أقصى، محدد من الكتاب أو أسئلة الفصل، وبيه رسم مع التأشير إن ناسب الموضوع)}`;
     let obj: Record<string, unknown>;
     try {
       obj = parseJsonObject(await callGeminiText(prompt, key, true, 512));
@@ -1247,7 +1251,6 @@ export const localApi = {
     }
     const fallback = localTail(args.topics, args.chapter, args.lessonType);
     const result = {
-      evaluation: typeof obj.evaluation === "string" && obj.evaluation.trim() ? obj.evaluation.trim() : fallback.evaluation,
       homework: typeof obj.homework === "string" && obj.homework.trim() ? obj.homework.trim() : fallback.homework,
     };
     setCachedValue(cacheKey, result);
@@ -1335,9 +1338,6 @@ export const localApi = {
           .join("\n");
         return { text, objectives: [] };
       }
-      if (args.section === "evaluation") {
-        return { text: localTail(args.topics, args.chapter, args.lessonType).evaluation, objectives: [] };
-      }
       return { text: localTail(args.topics, args.chapter, args.lessonType).homework, objectives: [] };
     };
     const key = getGeminiApiKey();
@@ -1349,10 +1349,9 @@ export const localApi = {
       aids: "الوسائل التعليمية",
       intro: "المقدمة",
       presentation: "تنفيذ الدرس (العرض)",
-      evaluation: "التقويم",
       homework: "الواجب البيتي",
     };
-    const prompt = `${draftPrompt(args)}\n\nأعد صياغة قسم واحد فقط هو «${names[args.section]}» بصياغة جديدة أفضل من الحالية، وأقصر منها أو باختصارها نفسه: الهدف الخاص 20 كلمة، كل هدف سلوكي 14، الوسائل 12، المقدمة 40، كل سؤال تقويم 12، الواجب 20، وتنفيذ الدرس 85 كلمة لكل موضوع، حتى تدخل الخطة كلها صفحة A4 واحدة بخط مقروء.\nالنص الحالي للقسم:\n${args.current || "(فارغ)"}\n\nأعد JSON فقط بهذه المفاتيح: {"text": string, "objectives": string[]} (إن كان القسم الأهداف السلوكية فضع القائمة في objectives دون ترقيم، وإلا اتركها فارغة).`;
+    const prompt = `${draftPrompt(args)}\n\nأعد صياغة قسم واحد فقط هو «${names[args.section]}» بصياغة جديدة أفضل من الحالية، وأقصر منها أو باختصارها نفسه: الهدف الخاص 20 كلمة، كل هدف سلوكي 14، الوسائل 12، المقدمة 40، الواجب 20، وتنفيذ الدرس 85 كلمة لكل موضوع، حتى تدخل الخطة كلها صفحة A4 واحدة بخط مقروء.\nالنص الحالي للقسم:\n${args.current || "(فارغ)"}\n\nأعد JSON فقط بهذه المفاتيح: {"text": string, "objectives": string[]} (إن كان القسم الأهداف السلوكية فضع القائمة في objectives دون ترقيم، وإلا اتركها فارغة).`;
     let obj: Record<string, unknown>;
     try {
       obj = parseJsonObject(await callGeminiText(prompt, key, true, 768));
@@ -1433,6 +1432,8 @@ export const localApi = {
       subtitle: args.subtitle ?? "",
       leftExtra: args.leftExtra ?? "",
       school: args.school ?? "",
+      footerRight: args.footerRight ?? "",
+      footerLeft: args.footerLeft ?? "",
       footerNote: args.footerNote ?? "",
     };
     lsSet(HEADER_KEY, JSON.stringify(clean));

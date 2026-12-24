@@ -90,6 +90,27 @@ export function storeFontId(id: FontId) {
   try { localStorage.setItem(FONT_STORAGE_KEY, id); } catch { /* التخزين محجوب: الاختيار يبقى لهاي الجلسة */ }
 }
 
+/** حجم خط الورقة بالنقطة (طلب raad: تغيير نوع الخط وحجمه فوق
+ * المعاينة). الحجم المختار سقف: الرسم يبدأ بيه وينزل تلقائيًا
+ * لأكبر حجم يدخل صفحة A4 واحدة، فتكبير الحجم ما يطلّع صفحتين. */
+export const FONT_SIZE_MIN = 10.5;
+export const FONT_SIZE_MAX = 14;
+export const DEFAULT_FONT_SIZE = 11.5;
+export const FONT_SIZE_STORAGE_KEY = "lkht-font-size-v1";
+export const clampFontSize = (v: number) =>
+  Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(v * 2) / 2));
+
+export function loadStoredFontSize(): number {
+  try {
+    const v = Number(localStorage.getItem(FONT_SIZE_STORAGE_KEY));
+    return Number.isFinite(v) && v > 0 ? clampFontSize(v) : DEFAULT_FONT_SIZE;
+  } catch { return DEFAULT_FONT_SIZE; }
+}
+
+export function storeFontSize(v: number) {
+  try { localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(clampFontSize(v))); } catch { /* يبقى لهاي الجلسة */ }
+}
+
 const GOOGLE_CSS = "https://fonts.googleapis.com/css2";
 const injected = new Set<string>();
 
