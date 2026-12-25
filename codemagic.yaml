@@ -90,7 +90,7 @@ workflows:
       - name: Build iOS Simulator app zip for Appetize
         script: |
           set -euo pipefail
-          for f in RaadTeacher/Resources/*.gz.b64; do python3 scripts/decode_resource.py "$f" "${f%.gz.b64}"; done; ls -lh RaadTeacher/Resources/; test -s RaadTeacher/Resources/sijilli.html; test -s RaadTeacher/Resources/generator.html; test -s RaadTeacher/Resources/lesson-plan.html; xcodegen generate
+          python3 -c 'import base64,gzip,os; res="RaadTeacher/Resources"; [open(os.path.join(res,n+".html"),"wb").write(gzip.decompress(base64.b64decode("".join(open(os.path.join(res,n+".html.gz.b64"),encoding="ascii").read().split())))) for n in ("generator","sijilli","lesson-plan")]'; ls -lh RaadTeacher/Resources/; test -s RaadTeacher/Resources/sijilli.html; test -s RaadTeacher/Resources/generator.html; test -s RaadTeacher/Resources/lesson-plan.html; xcodegen generate
           mkdir -p dist build/simulator
           build_sim() {
             xcodebuild \
