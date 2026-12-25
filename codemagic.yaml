@@ -64,3 +64,72 @@ workflows:
         notify:
           success: true
           failure: true
+
+  raadteacher-ios-simulator:
+    name: RaadTeacher iOS Simulator app zip
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    triggering:
+      events: []
+    scripts:
+      - name: Toolchain
+        script: |
+          sw_vers
+          xcodebuild -version
+          xcode-select -p
+          df -h /
+      - name: Install XcodeGen
+        script: |
+          brew install xcodegen || brew upgrade xcodegen
+          xcodegen --version
+      - name: Build iOS Simulator app zip for Appetize
+        script: |
+          set -euo pipefail
+          xcodegen generate
+          mkdir -p dist build/simulator
+          build_sim() {
+            xcodebuild \
+              -project RaadTeacher.xcodeproj \
+              -scheme RaadTeacher \
+              -configuration Release \
+              -sdk iphonesimulator \
+              -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath build/simulator/DerivedData \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              ONLY_ACTIVE_ARCH=NO \
+              ARCHS="$1" \
+              build
+          }
+          if ! build_sim "arm64 x86_64" 2>&1 | tee build/simulator/build.log; then
+            echo "Universal simulator build failed; retrying arm64 only"
+            rm -rf build/simulator/DerivedData
+            build_sim "arm64" 2>&1 | tee build/simulator/build-arm64.log
+          fi
+          APP_PATH="build/simulator/DerivedData/Build/Products/Release-iphonesimulator/RaadTeacher.app"
+          test -d "$APP_PATH"
+          echo "App: $APP_PATH"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist"
+          lipo -info "$APP_PATH/RaadTeacher" || file "$APP_PATH/RaadTeacher"
+          rm -f dist/RaadTeacher-simulator.app.zip
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" dist/RaadTeacher-simulator.app.zip
+          ls -lh dist/RaadTeacher-simulator.app.zip
+          shasum -a 256 dist/RaadTeacher-simulator.app.zip | tee dist/RaadTeacher-simulator.app.zip.sha256
+          unzip -l dist/RaadTeacher-simulator.app.zip | head -n 50
+    artifacts:
+      - dist/RaadTeacher-simulator.app.zip
+      - dist/RaadTeacher-simulator.app.zip.sha256
+      - build/simulator/*.log
+    publishing:
+      email:
+        recipients:
+          - t1148365@gmail.com
+        notify:
+          success: true
+          failure: true
