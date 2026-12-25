@@ -25,7 +25,7 @@
 import { ByteCache } from "./byteCache";
 import { CURRICULUM, METHODS, type PlanData } from "./data";
 import { DEFAULT_FONT_ID, DEFAULT_FONT_SIZE, FONT_CHOICES, clampFontSize, fontChoice, waitForFont, type FontChoice, type FontId } from "./fonts";
-import { stripEvalTags } from "./ministerialEval";
+import { purifyEvaluation, stripEvalTags } from "./ministerialEval";
 import { pdfFromJpegs, type PdfPageImage } from "./pdfLite";
 
 export type SheetPlan = { grade: number; chapter: string; date: string; data: PlanData };
@@ -861,8 +861,23 @@ export type RenderedPlan = {
   pt: number; overflowMm: number;
 };
 
-export const planKey = (plan: SheetPlan, header: SheetHeader = DEFAULT_HEADER, fontId: FontId = DEFAULT_FONT_ID, fontSize: number = DEFAULT_FONT_SIZE) =>
-  JSON.stringify({ g: plan.grade, c: plan.chapter, d: plan.date, data: plan.data, h: header, f: fontId, s: clampFontSize(fontSize) });
+/** آخر باب قبل الرسم (v1.13.0): خطة وصلت للرسم بلا تنقية
+ * مدخل — معاينة أو طباعة أو PDF بأي طريق — يتنقّى تقويمها
+ * هنا لبوابة فصلها وموضوعها، فالسؤال المخالف ما يظهر ولو
+ * لحظة. علامة مطابقة (فحص سابق أو تعديل يدوي) تبقي النص
+ * حرفيًا، والفارغ بقصد يبقى فارغًا. */
+export function purifiedSheetPlan(plan: SheetPlan): SheetPlan {
+  const d = plan.data;
+  const r = purifyEvaluation(plan.grade, plan.chapter, d.topics, d.evaluation, {
+    gate: d.evalGate, blankOk: (d.blankOk ?? []).includes("evaluation"), variant: d.evalVariant ?? 0,
+  });
+  return r.changed ? { ...plan, data: { ...d, evaluation: r.text, evalGate: r.gate } } : plan;
+}
+
+export const planKey = (plan: SheetPlan, header: SheetHeader = DEFAULT_HEADER, fontId: FontId = DEFAULT_FONT_ID, fontSize: number = DEFAULT_FONT_SIZE) => {
+  const p = purifiedSheetPlan(plan);
+  return JSON.stringify({ g: p.grade, c: p.chapter, d: p.date, data: p.data, h: header, f: fontId, s: clampFontSize(fontSize) });
+};
 
 /**
  * ضغط صورة الصفحة. الدقة ما انمسّت (8 بكسل/مم = 203 نقطة بالبوصة،
@@ -921,6 +936,7 @@ export async function renderPlanPages(
   plan: SheetPlan, urls = true, header: SheetHeader = DEFAULT_HEADER, fontId: FontId = DEFAULT_FONT_ID,
   fontSize: number = DEFAULT_FONT_SIZE,
 ): Promise<RenderedPlan> {
+  plan = purifiedSheetPlan(plan);
   const key = planKey(plan, header, fontId, fontSize);
   let core = renderCache.get(key);
   if (!core) {

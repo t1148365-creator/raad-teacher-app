@@ -13,7 +13,7 @@ import {
 import { loadPdfJs, warmPdfJs, type PdfDoc } from "./pdfLite";
 import {
   DEFAULT_HEADER, canSaveWithPicker, fmtDate, pdfFromRendered, planKey, pngFromRendered,
-  releaseRendered, renderPlanPages, saveWithPicker, weekday,
+  purifiedSheetPlan, releaseRendered, renderPlanPages, saveWithPicker, weekday,
   type PlanIssue, type RenderedPlan, type SheetHeader,
 } from "./planSheet";
 import { PrintPreview } from "./PrintPreview";
@@ -24,7 +24,7 @@ import {
 } from "./fonts";
 import { ByteCache } from "./byteCache";
 import { CURRICULUM, LESSON_TYPES, METHODS, SAMPLES, detectedAnnualGrade, emptyPlan, homeworkVariants, introVariants, localAids, localHead, localIntro, localPart, localTail, type FontPrefs, type PlanData } from "./data";
-import { alternativeEvalQuestion, buildEvaluation, isMinisterialEvaluation, stripEvalTags } from "./ministerialEval";
+import { alternativeEvalQuestion, buildEvaluation, evalGateKey, evalLines, evalShortNote, isMinisterialEvaluation, purifyEvaluation, stripEvalTags } from "./ministerialEval";
 import { pointerForIndex, resolvePointer, topicIdAt } from "./pointer";
 import { StoppedError, aiSection, failureReason } from "./genPool";
 
@@ -54,6 +54,8 @@ type Session = {
   lessonType: string; date: string; lessonNo: string; section: string;
   count: number; manual: boolean; customTopics: string[];
   chapterMode?: boolean; weekMode?: boolean; perPlan?: number; chapterScope?: "all" | "rest";
+  /** تقويم الورقة المستعادة اننقّى عند التحميل ويلزم حفظ تنقيته إن محفوظة */
+  evalPurified?: boolean;
 };
 /** الممرّر الفعلي قد يكون النافذة أو حاوية الإطار، فنقرأ ونضبط الاثنين. */
 function scrollEls(): Element[] {
@@ -86,6 +88,18 @@ function loadSession(): Partial<Session> | null {
     if (v.plan && (typeof v.plan.chapter !== "string" || !v.plan.data || !Array.isArray(v.plan.data.topics))) return null;
     if (v.gen && (!Array.isArray(v.gen.pending) || !v.gen.args || !Array.isArray(v.gen.groups))) v.gen = null;
     if (!v.plan) v.gen = null;
+    // جلسة مستعادة من الجهاز (v1.13.0): تقويمها القديم يتنقّى
+    // قبل أول رسم، فالمخالف ما يظهر ولو لحظة بعد إعادة التحميل
+    if (v.plan) {
+      const d = v.plan.data;
+      const r = purifyEvaluation(v.plan.grade, v.plan.chapter, d.topics, d.evaluation ?? "", {
+        gate: d.evalGate, blankOk: (d.blankOk ?? []).includes("evaluation"), variant: d.evalVariant ?? 0,
+      });
+      if (r.changed) {
+        v.plan = { ...v.plan, data: { ...d, evaluation: r.text, evalGate: r.gate } };
+        v.evalPurified = true;
+      }
+    }
     return v;
   } catch { return null; }
 }
@@ -140,6 +154,8 @@ async function buildPdf(
   plans: Plan[], header: SheetHeader, fontId: FontId, fontSize: number,
   onPage?: (done: number, total: number, bytes: number) => void,
 ) {
+  // كل خطة تدخل الملف منقّاة التقويم (v1.13.0)، أيًا كان طريق وصولها
+  plans = plans.map((pl) => ({ ...pl, ...purifiedSheetPlan(pl) }));
   const list: RenderedPlan[] = new Array(plans.length) as RenderedPlan[];
   let next = 0; let done = 0; let bytes = 0;
   // التوازي بحسب الجهاز (v1.8.3، مراجعة Antigravity الثانية): كل
@@ -234,7 +250,8 @@ async function readyFile(blob: Blob, name: string, intent: Intent, kind: "pdf" |
 
 /** نص الخطة الكامل، بديل نسخ يشتغل حتى لو انحجبت المشاركة والتنزيل. */
 function planToText(pl: Plan, school: string): string {
-  const d = pl.data;
+  // نص النسخ منقّى وبلا وسوم مثل الورقة والملف حرفيًا (v1.13.0)
+  const d = purifiedSheetPlan(pl).data;
   const lines = [
     `الخطة اليومية — ${d.title || pl.chapter}`,
     `${CURRICULUM[pl.grade]?.label ?? ""} · فصل ${pl.chapter}${pl.date ? ` · ${weekday(pl.date)} ${fmtDate(pl.date)}` : ""}${d.lessonNo ? ` · الدرس ${d.lessonNo}` : ""}${d.section ? ` · شعبة ${d.section}` : ""}`,
@@ -255,6 +272,16 @@ function planToText(pl: Plan, school: string): string {
     d.notes ? `الملاحظات:\n${d.notes}` : "",
   ];
   return lines.filter(Boolean).join("\n").trim();
+}
+
+/** تعديل تقويم من معاينة الطباعة أو قرار «خلّيها فارغة» له:
+ * علامة البوابة تنضبط ويّاه حتى ما ينمسح بإعادة الفتح (v1.13.0) */
+function gateEvalPatch(
+  grade: number, chapter: string, topics: string[], patch?: Partial<PlanData>,
+): Partial<PlanData> | undefined {
+  if (!patch) return patch;
+  if (patch.evaluation === undefined && !(patch.blankOk ?? []).includes("evaluation")) return patch;
+  return { ...patch, evalGate: evalGateKey(grade, chapter, topics) };
 }
 
 /* ---------- خطة فصل كاملة ---------- */
@@ -745,7 +772,72 @@ function Step({ n, title }: { n: string; title: string }) {
 
 export function App() {
   const qc = useQueryClient();
-  const all = useQuery({ queryKey: ["all"], queryFn: () => api.listAll({}) });
+  const [notice, setNotice] = useState("");
+  /**
+   * تنقية تقويم الخطط المحفوظة القديمة (v1.13.0): القائمة
+   * تتنقّى بالذاكرة فور وصولها قبل أي عرض أو تجهيز PDF، ثم
+   * كل خطة تغيّرت تنحفظ بنفس معرفها وبقية بياناتها حرفيًا —
+   * لا يتغير إلا evaluation وعلامة البوابة، وبلا مس بتاريخ
+   * التحديث أو الترتيب أو السنوية أو المؤشرات أو الترويسة —
+   * بإعادة محاولة هادئة، وإن فشل الحفظ يبين إشعار ويبقى
+   * النص المنقّى معروضًا لا القديم، والمحاولة تنعاد بالتحميل
+   * التالي. بصمة كل تنقية تمنع حفظها مرتين من طريقين معًا.
+   */
+  const purifyPersistRef = useRef(new Set<string>());
+  const persistPurified = (rows: { id: number; grade: number; chapter: string; data: PlanData }[]) => {
+    const sig = (r: (typeof rows)[number]) => `${r.id}|${r.data.evalGate ?? ""}|${r.data.evaluation}`;
+    const fresh = rows.filter((r) => !purifyPersistRef.current.has(sig(r)));
+    if (!fresh.length) return;
+    fresh.forEach((r) => purifyPersistRef.current.add(sig(r)));
+    void (async () => {
+      let failed = 0;
+      for (const r of fresh) {
+        try {
+          const out = await retryQuiet(() => api.purifyPlanEvaluation({
+            id: r.id, grade: r.grade, chapter: r.chapter,
+            evaluation: r.data.evaluation, evalGate: r.data.evalGate ?? "",
+          }), 3);
+          if (!out.ok) throw new Error("ما تأكد حفظ التنقية على الجهاز");
+        } catch (e) {
+          failed += 1;
+          purifyPersistRef.current.delete(sig(r));
+          logEvent(`حفظ تنقية تقويم خطة ${r.id} فشل (${failureReason(e)})`);
+        }
+      }
+      if (failed) {
+        setNotice(`نقّيت تقويم خططك القديمة لأسئلة فصل كل خطة وموضوعها، والنص المنقّى ظاهر عندك هسه، بس حفظ التنقية على الجهاز ما اكتمل لـ${failed === 1 ? "خطة وحدة" : `${failed} خطط`} بعد إعادة المحاولة. خططك وبقية بياناتها ما انمسّت، والتنقية تنحفظ وحدها بالفتحة التالية.`);
+      } else {
+        logEvent(`انحفظت تنقية تقويم ${fresh.length} ${fresh.length === 1 ? "خطة" : "خطط"} قديمة`);
+      }
+    })();
+  };
+  const loadAllPurified = async () => {
+    const raw = await api.listAll({});
+    const changed: typeof raw.plans = [];
+    const notes: string[] = [];
+    const plans = raw.plans.map((pl) => {
+      const r = purifyEvaluation(pl.grade, pl.chapter, pl.data.topics, pl.data.evaluation, {
+        gate: pl.data.evalGate,
+        blankOk: (pl.data.blankOk ?? []).includes("evaluation"),
+        variant: pl.data.evalVariant ?? 0,
+      });
+      if (!r.changed) return pl;
+      const next = { ...pl, data: { ...pl.data, evaluation: r.text, evalGate: r.gate } };
+      changed.push(next);
+      const note = evalShortNote(pl.chapter, r.pickedCount, r.matchedCount,
+        (pl.data.blankOk ?? []).includes("evaluation"));
+      if (note) notes.push(note);
+      return next;
+    });
+    if (changed.length) {
+      persistPurified(changed);
+      if (notes.length) {
+        setNotice(`نقّيت تقويم ${changed.length === 1 ? "خطة محفوظة قديمة" : `${changed.length} خطط محفوظة قديمة`} لأسئلة فصل كل خطة وموضوعها فقط. ${notes[0]}`);
+      }
+    }
+    return { ...raw, plans };
+  };
+  const all = useQuery({ queryKey: ["all"], queryFn: loadAllPurified });
   const [restored] = useState(loadSession);
   const [restoredNotice, setRestoredNotice] = useState(
     restored?.plan
@@ -758,7 +850,6 @@ export function App() {
   const [view, setView] = useState<"new" | "saved" | "samples">(restored?.view ?? "new");
   const [plan, setPlan] = useState<Plan | null>(restored?.plan ?? null);
   const [mode, setMode] = useState<"edit" | "preview">(restored?.mode ?? "preview");
-  const [notice, setNotice] = useState("");
   const [grade, setGrade] = useState(restored?.grade === 6 ? 6 : 3);
   const [chapter, setChapter] = useState(
     CURRICULUM[restored?.grade === 6 ? 6 : 3]!.chapters.some((c) => c.name === restored?.chapter)
@@ -935,7 +1026,14 @@ export function App() {
   /** فتح ورقة جديدة بيد raad: معاينة من الأعلى، لا استعادة تمرير قديم. */
   const openPlan = (pl: Plan) => {
     restoreScrollRef.current = 0; storeSet(SCROLL_KEY, "0");
-    setMode("preview"); setRestoredNotice(""); setPlan(pl);
+    setMode("preview"); setRestoredNotice("");
+    // فتح أي خطة — محفوظة أو نموذج أو مجموعة فصل — منقّى
+    // التقويم قبل أول رسم (v1.13.0)
+    const clean = { ...pl, ...purifiedSheetPlan(pl) };
+    if (clean.id && (clean.data.evaluation !== pl.data.evaluation || clean.data.evalGate !== pl.data.evalGate)) {
+      persistPurified([{ id: clean.id, grade: clean.grade, chapter: clean.chapter, data: clean.data }]);
+    }
+    setPlan(clean);
   };
 
   const chapters = CURRICULUM[grade]!.chapters;
@@ -1017,6 +1115,9 @@ export function App() {
     ...emptyPlan(), topics: effTopics, lessonType, lessonNo, section,
     school: header.school, title: effTopics.join(" + "),
     fontPrefs: loadFontPrefs(),
+    // فورما فارغة بقصد raad: تقويمها الفارغ يبقى فارغًا
+    // وعلامته مضبوطة، فما يُملأ وحده عند إعادة الفتح
+    evalGate: evalGateKey(grade, chapter, effTopics),
   });
 
   // الورقة تفتح فورًا والأقسام تنطلب معًا وتمتلئ كلما وصل قسم. خدمة
@@ -1165,6 +1266,7 @@ export function App() {
       data: { ...baseData(), objectives: ["", "", "", "", ""],
         aids: localAids(effTopics, chapter, lessonType),
         evaluation: buildEvaluation(grade, chapter, effTopics, 0).text, evalVariant: 0,
+        evalGate: evalGateKey(grade, chapter, effTopics),
         intro: localIntro(effTopics, chapter, lessonType, first > 0 ? chapterTopics[first - 1] : undefined) },
     });
     setGen(g);
@@ -1174,6 +1276,20 @@ export function App() {
 
   // استئناف توليد انقطع بإعادة تحميل: الطلبات الجارية تموت مع
   // الصفحة، فالأقسام اللي بعدها «معلّقة» بالجلسة تنطلب من جديد.
+  // تنقية الجلسة المستعادة تنحفظ بنفس طريق تنقية القائمة،
+  // والبصمة تمنع تكرارها إن وصلت القائمة بالتنقية نفسها
+  const restoredPurifyRef = useRef(false);
+  useEffect(() => {
+    if (restoredPurifyRef.current) return;
+    restoredPurifyRef.current = true;
+    if (restored?.evalPurified && restored.plan?.id) {
+      persistPurified([{
+        id: restored.plan.id, grade: restored.plan.grade,
+        chapter: restored.plan.chapter, data: restored.plan.data,
+      }]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const resumedRef = useRef(false);
   useEffect(() => {
     if (resumedRef.current) return;
@@ -1196,6 +1312,7 @@ export function App() {
       if (!prev) return prev;
       const variant = (prev.data.evalVariant ?? 0) + 1;
       return { ...prev, data: { ...prev.data, evalVariant: variant,
+        evalGate: evalGateKey(prev.grade, prev.chapter, prev.data.topics),
         evaluation: buildEvaluation(prev.grade, prev.chapter, prev.data.topics, variant).text } };
     });
     const keys = Object.keys(gen.labels);
@@ -1280,6 +1397,7 @@ export function App() {
         presentation: d.parts.filter(Boolean).join("\n"),
         // تقويم كل خطة فصل وزاري من البنك لمجموعتها (v1.10.0)
         evaluation: buildEvaluation(job.grade, job.chapter, group, 0).text, evalVariant: 0,
+        evalGate: evalGateKey(job.grade, job.chapter, group),
         fontPrefs: loadFontPrefs(),
         homework: d.tail.homework,
         batchId: job.id,
@@ -1447,9 +1565,13 @@ export function App() {
   };
 
   const copyPlan = useMutation({
-    mutationFn: (p: SavedPlan) =>
-      api.savePlan({ id: null, grade: p.grade, chapter: p.chapter, lessonDate: p.lessonDate,
-        data: { ...p.data, title: `${p.data.title} (نسخة)` } }),
+    // النسخة تنولد منقّاة التقويم وبعلامتها، فما ترث مخالفًا
+    // من خطة قديمة ولو وصلت النسخ قبل تنقية القائمة (v1.13.0)
+    mutationFn: (p: SavedPlan) => {
+      const clean = purifiedSheetPlan({ grade: p.grade, chapter: p.chapter, date: p.lessonDate, data: p.data });
+      return api.savePlan({ id: null, grade: p.grade, chapter: p.chapter, lessonDate: p.lessonDate,
+        data: { ...clean.data, title: `${p.data.title} (نسخة)` } });
+    },
     onSuccess: () => { setNotice("اننسخت الخطة، تلقى النسخة بأعلى القائمة."); void qc.invalidateQueries({ queryKey: ["all"] }); },
     onError: () => setNotice("ما اننسخت الخطة، جرّب مرة ثانية."),
   });
@@ -1699,7 +1821,7 @@ export function App() {
               <p className="text-[22px] font-bold leading-snug">خطة درس الغد،<br />بثلاث خطوات.</p>
               <p className="mt-1 text-[13px] text-white/65">الثالث متوسط والسادس العلمي · على فورمتك الرسمية</p>
             </div>
-            <span className="shrink-0 rounded-full bg-[#c6e265] px-2.5 py-1 text-[11px] font-bold text-[#0b3b39]" dir="ltr">v1.12.0</span>
+            <span className="shrink-0 rounded-full bg-[#c6e265] px-2.5 py-1 text-[11px] font-bold text-[#0b3b39]" dir="ltr">v1.13.0</span>
           </div>
           <nav className="mt-4 flex gap-1 rounded-2xl bg-white/10 p-1" aria-label="أقسام البرنامج">
             {([["new", "خطة جديدة"], ["saved", `خططي${all.data ? ` (${all.data.plans.length})` : ""}`], ["samples", "النموذجان"]] as const).map(([v, l]) => (
@@ -2195,7 +2317,10 @@ export function App() {
             onEmptyTrash={() => emptyTrash.mutate()}
             onPreviewGroup={(name, list) => setGroupPreview({
               name, index: 0,
-              plans: list.map((x) => ({ id: x.id, grade: x.grade, chapter: x.chapter, date: x.lessonDate, data: x.data })),
+              plans: list.map((x) => {
+                const clean = purifiedSheetPlan({ grade: x.grade, chapter: x.chapter, date: x.lessonDate, data: x.data });
+                return { id: x.id, grade: x.grade, chapter: x.chapter, date: x.lessonDate, data: clean.data };
+              }),
             })}
           />
         )}
@@ -2574,7 +2699,10 @@ function SavedPlans({ plans: allPlans, trash, header, fontId, fontSize, loading,
   const dragEnd = () => { dragRef.current = null; setDragId(null); };
 
   const asPlans = (list: SavedPlan[]): Plan[] =>
-    list.map((pl) => ({ id: pl.id, grade: pl.grade, chapter: pl.chapter, date: pl.lessonDate, data: pl.data }));
+    list.map((pl) => {
+      const clean = purifiedSheetPlan({ grade: pl.grade, chapter: pl.chapter, date: pl.lessonDate, data: pl.data });
+      return { id: pl.id, grade: pl.grade, chapter: pl.chapter, date: pl.lessonDate, data: clean.data };
+    });
   // التجهيز المسبق: الملف ينبني بالخلفية من يكتمل التحديد (أو خططك
   // كلها من تفتح المكتبة، حتى 16 خطة)، فضغطة السحب أو تيليغرام تفتح
   // بطاقة الملف فورًا بدل ما تنتظر رسم عشر أوراق. الأوراق المرسومة
@@ -3514,8 +3642,24 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
   const d = plan.data;
   // تحديث وظيفي دائمًا: قسم يوصل أو تعديل يصير أثناء طلب جارٍ
   // ما يرجع لنسخة قديمة من الخطة ويمسح اللي وصل
+  // أي كتابة للتقويم من هنا — تعديل يدوي أو تبديل مجموعة أو
+  // سؤال — تضبط علامة البوابة لفصل الخطة ومواضيعها (v1.13.0)،
+  // فما ينمسح تعديل raad اليدوي عند إعادة الفتح
   const set = (patch: Partial<PlanData>) =>
-    onChange((prev) => (prev ? { ...prev, data: { ...prev.data, ...patch } } : prev));
+    onChange((prev) => (prev ? {
+      ...prev,
+      data: {
+        ...prev.data, ...patch,
+        ...(patch.evaluation !== undefined && patch.evalGate === undefined
+          ? { evalGate: evalGateKey(prev.grade, prev.chapter, prev.data.topics) } : {}),
+      },
+    } : prev));
+  const evalInfo = useMemo(
+    () => buildEvaluation(plan.grade, plan.chapter, d.topics, d.evalVariant ?? 0),
+    [plan.grade, plan.chapter, d.topics, d.evalVariant],
+  );
+  const evalNote = evalShortNote(plan.chapter, evalLines(d.evaluation).length,
+    evalInfo.matchedCount, (d.blankOk ?? []).includes("evaluation"));
 
   const save = useMutation({
     // لقطة ثابتة لحظة الضغطة، موسومة مسودة إن كانت الأقسام لم تكتمل.
@@ -3824,10 +3968,15 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
         onChange={(e) => set({ [key]: e.target.value } as Partial<PlanData>)}
         className={`${input} leading-relaxed disabled:opacity-60`} />
       {key === "evaluation" && (
-        <p className="mt-1 text-[12px] leading-relaxed text-[var(--dim)]">
-          أسئلة وزارية حقيقية من بنكك خاصة بفصل {plan.chapter} وموضوع الدرس نفسه فقط، وبلا وسوم سنة ودور بالورقة. إن قلّ المطابق يطلع التقويم أقل من خمسة أو فارغًا ولا يُملأ من فصول أخرى.
-          بدّل المجموعة أو سؤالًا واحدًا من «بدائل وزارية»، وتكدر تعدّل النص يدويًا هم.
-        </p>
+        <>
+          <p className="mt-1 text-[12px] leading-relaxed text-[var(--dim)]">
+            أسئلة وزارية حقيقية من بنكك خاصة بفصل {plan.chapter} وموضوع الدرس نفسه فقط، وبلا وسوم سنة ودور بالورقة. إن قلّ المطابق يطلع التقويم أقل من خمسة أو فارغًا ولا يُملأ من فصول أخرى.
+            بدّل المجموعة أو سؤالًا واحدًا من «بدائل وزارية»، وتكدر تعدّل النص يدويًا هم وتعديلك يبقى عند إعادة الفتح.
+          </p>
+          {evalNote && (
+            <p role="status" className="mt-1.5 rounded-xl bg-[#7a1f1f]/10 px-3 py-2 text-[13px] leading-relaxed">{evalNote}</p>
+          )}
+        </>
       )}
       {altPanel(key)}
     </div>
@@ -4203,11 +4352,13 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
           onClose={() => setPrintOpen(false)}
           onEdit={() => { setPrintOpen(false); setMode("edit"); }}
           onExport={(kind) => void exportFile(kind)}
+          note={evalNote || undefined}
           fix={{
             date: plan.date, data: plan.data, school: header.school,
             save: async (patch) => {
               const nextDate = patch.date ?? plan.date;
-              const nextData = { ...plan.data, ...patch.data };
+              const dataPatch = gateEvalPatch(plan.grade, plan.chapter, plan.data.topics, patch.data);
+              const nextData = { ...plan.data, ...dataPatch };
               if (patch.school !== undefined) {
                 const h = { ...header, school: patch.school };
                 onHeader(h);
@@ -4225,7 +4376,7 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
                 }), 3);
                 void qc.invalidateQueries({ queryKey: ["all"] });
               }
-              onChange((prev) => (prev ? { ...prev, date: nextDate, data: { ...prev.data, ...patch.data } } : prev));
+              onChange((prev) => (prev ? { ...prev, date: nextDate, data: { ...prev.data, ...dataPatch } } : prev));
             },
           }}
         />
@@ -4290,6 +4441,12 @@ function ChapterPreview({ name, plans, index, header, fontId, onFont, fontSize, 
   const totalIssues = issuesPerSheet.every((n) => n !== null)
     ? issuesPerSheet.reduce((a, n) => a + (n ?? 0), 0) : null;
   const totalBlank = rendered.reduce((a, r) => a + (r?.silenced.length ?? 0), 0);
+  const evalNote = useMemo(() => {
+    const clean = purifiedSheetPlan(plan).data;
+    const info = buildEvaluation(plan.grade, plan.chapter, clean.topics, clean.evalVariant ?? 0);
+    return evalShortNote(plan.chapter, evalLines(clean.evaluation).length, info.matchedCount,
+      (clean.blankOk ?? []).includes("evaluation"));
+  }, [plan]);
 
   const build = async (intent: Intent) => {
     if (busy) return;
@@ -4338,10 +4495,12 @@ function ChapterPreview({ name, plans, index, header, fontId, onFont, fontSize, 
         onClose={onClose}
         onEdit={() => onEditSheet(index)}
         editLabel="تعديل هاي الورقة"
+        note={evalNote || undefined}
         fix={{
           date: plan.date, data: plan.data, school: header.school,
           save: async (patch) => {
-            const next = { ...plan, date: patch.date ?? plan.date, data: { ...plan.data, ...patch.data } };
+            const dataPatch = gateEvalPatch(plan.grade, plan.chapter, plan.data.topics, patch.data);
+            const next = { ...plan, date: patch.date ?? plan.date, data: { ...plan.data, ...dataPatch } };
             if (patch.school !== undefined) {
               const h = { ...header, school: patch.school };
               onHeader(h);

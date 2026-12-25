@@ -25,8 +25,10 @@ export type SheetNav = {
   issuesPerSheet: (number | null)[]; onSheet: (i: number) => void;
 };
 
-export function PrintPreview({ rendered, extraIssues, title, busy, onClose, onEdit, onExport, nav, actions, editLabel, fix, fontBar }: {
+export function PrintPreview({ rendered, extraIssues, title, busy, onClose, onEdit, onExport, nav, actions, editLabel, fix, fontBar, note }: {
   rendered: RenderedPlan; extraIssues: PlanIssue[]; title: string; busy: string;
+  /** شرح واجهة بس (مثل قلّة أسئلة التقويم المطابقة): ما يدخل الورقة ولا الملف */
+  note?: string;
   onClose: () => void; onEdit: () => void; onExport?: (kind: "pdf" | "png") => void;
   nav?: SheetNav; actions?: ReactNode; editLabel?: string;
   /** تعديل الحقول المنبّه عليها من المعاينة نفسها وإسكات تنبيهاتها */
@@ -466,6 +468,9 @@ export function PrintPreview({ rendered, extraIssues, title, busy, onClose, onEd
                 ))}
               </ol>
             </>
+          )}
+          {note && (
+            <p role="status" className="mt-2.5 rounded-xl bg-[#7a1f1f]/10 px-3 py-2.5 text-[13px] leading-relaxed">{note}</p>
           )}
           {fixErr && <p role="alert" className="mt-2 rounded-xl bg-[#7a1f1f] px-3 py-2.5 text-sm font-medium text-white">{fixErr}</p>}
           {rendered.silenced.length > 0 && (

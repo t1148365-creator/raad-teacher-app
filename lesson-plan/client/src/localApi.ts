@@ -1423,6 +1423,28 @@ export const localApi = {
     return { id: nextId };
   },
 
+  /** حفظ تنقية تقويم خطة محفوظة قديمة (v1.13.0): بس evaluation
+   * وعلامة البوابة يتغيران، بنفس المعرف ودون مس بقية البيانات
+   * أو تاريخ التحديث أو ترتيب المكتبة أو المفضلة. خطة انحذفت
+   * أو صفها وفصلها غير اللي انحسبت التنقية عليه: ما ينكتب شي. */
+  async purifyPlanEvaluation(args: {
+    id: number;
+    grade: number;
+    chapter: string;
+    evaluation: string;
+    evalGate: string;
+  }): Promise<{ ok: boolean }> {
+    const plans = readPlans();
+    const idx = plans.findIndex((x) => x.id === args.id);
+    if (idx < 0) return { ok: false };
+    const row = plans[idx]!;
+    if (row.grade !== args.grade || row.chapter !== args.chapter) return { ok: false };
+    if (row.data.evalGate === args.evalGate) return { ok: true };
+    plans[idx] = { ...row, data: { ...row.data, evaluation: args.evaluation, evalGate: args.evalGate } };
+    writePlans(plans);
+    return { ok: true };
+  },
+
   async saveHeader(args: SheetHeader): Promise<{ ok: boolean }> {
     const clean: SheetHeader = {
       right1: args.right1 ?? "",

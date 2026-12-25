@@ -94,13 +94,14 @@ G 'localStorage.getItem' "$G2"
 N '__raadStorage' "$G2"
 ok "generator 1.3.7 gates (native storage, no ./assets/, no legacy storage key)"
 
-# Lesson plan 1.12.0
+# Lesson plan 1.13.0
 G 'الخطة اليومية والسنوية' "$L"
-G 'v1.12.0' "$L"
+G 'v1.13.0' "$L"
 G 'تُستبعد كليًا' "$L"
-G 'ما ملّيناه بأسئلة من فصول' "$L"
+G 'نقّيت تقويم' "$L"
+G 'ما في سؤال وزاري مطابق' "$L"
 G 'بلا وسوم سنة ودور' "$L"
-N 'v1.11.0' "$L"
+N 'v1.12.0' "$L"
 G 'annualFiles' "$L"
 G 'footerNote' "$L"
 G 'fonts.css' "$L"
@@ -110,7 +111,7 @@ N 'thinkingBudget' "$L"
 N 'gemini-2.5-flash' "$L"
 N '@hatch/space-sdk' "$L"
 N '?key=' "$L"
-ok "lesson-plan 1.12.0 gates (strict chapter+topic gate, composite exclusion, hidden tags, fonts, footerNote, annual backup, Gemini header key, no Hatch SDK)"
+ok "lesson-plan 1.13.0 gates (saved-plan eval purification, strict chapter+topic gate, composite exclusion, hidden tags, fonts, footerNote, annual backup, Gemini header key, no Hatch SDK)"
 
 # Shared fonts.css: 34 faces, 7 open families, in app resources and web/
 test -s "$RES/fonts.css" || fail "$RES/fonts.css missing"

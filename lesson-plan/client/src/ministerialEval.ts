@@ -22,6 +22,17 @@
  * جزء منه من فصل أو موضوع آخر — ما تُقتطع أجزاؤه، وما يُملأ
  * النقص بأسئلة جزئية أو من فصول أخرى؛ إن قلّ المطابق تُعرض
  * مجموعة أقل أو فارغة مع شرح بالواجهة.
+ *
+ * تنقية المحفوظ القديم (v1.13.0، بلاغ raad بلقطة 2026-12-25:
+ * «ماتغير كلشي»): البوابة كانت عند التوليد فقط، فالخطة المحفوظة
+ * تعرض نص تقويمها القديم المخالف كما هو. هسه كل خطة بلا علامة
+ * بوابة مطابقة لصفها وفصلها ومواضيعها تُنقّى قبل أي عرض:
+ * كل سطر لازم يكون حرفيًا سؤالًا مجتازًا البوابة، والمخالف
+ * (ومنّه المركّب كليًا بلا اقتطاع) ينحذف ويُملأ مكانه من
+ * المطابق فقط حتى خمسة أو أقل/فارغ مع شرح بالواجهة، والناتج
+ * مرقّم وبلا وسوم. العلامة تنضبط عند التوليد والتبديل
+ * والتعديل اليدوي، فتعديل raad اليدوي ما ينمسح بإعادة الفتح،
+ * وتغيّر الفصل أو المواضيع يعيد الفحص وحده.
  */
 export type EvalQuestion = { q: string; tag: string; topics: string[] };
 
@@ -2625,28 +2636,138 @@ export function alternativeEvalQuestion(
  * إخفاء وسوم «وزاري + السنة والدور» من عرض التقويم (طلب raad
  * 2026-12-25: «الغي وسوم وزاري كدام سؤال التقويم»): الاختيار
  * يبقى وزاريًا من البنك داخليًا، والوسم ما يطلع بالمعاينة ولا
- * الطباعة ولا PDF. الخطط المحفوظة القديمة وسومها بنصها، فهذا
- * ينزعها عند العرض فقط بلا مسّ بياناتها المحفوظة.
+ * الطباعة ولا PDF. الوسم قد يكون قدام السؤال أو وراه، بقوسين
+ * أو بلا قوسين، وبأرقام عربية أو لاتينية.
  */
 export const stripEvalTags = (text: string): string =>
-  text.split("\n").map((line) => line.replace(/\s*\(وزاري[^)]*\)\s*$/, "")).join("\n");
+  text.split("\n").map((line) => line
+    .replace(/^\s*[\(\[]\s*وزاري[^)\]]*[\)\]]\s*/, "")
+    .replace(/\s*[\(\[]\s*(?:وزاري[^)\]]*|[0-9٠-٩]{4}[^)\]]*دور[^)\]]*)\s*[\)\]]\s*$/, "")
+    .replace(/\s*[-–—]?\s*وزاري\s*(?:[0-9٠-٩]{4})?\s*(?:الدور\s+\S+|دور\s+\S+|تمهيدي)?\s*$/, "")
+    .trimEnd()).join("\n");
+
+/** أسطر التقويم بلا ترقيم وبلا وسوم، للمطابقة الحرفية مع البنك. */
+export const evalLines = (text: string): string[] =>
+  stripEvalTags(text).split("\n")
+    .map((x) => x.replace(/^\s*[0-9٠-٩]+\s*[-–.)]\s*/, "").trim()).filter(Boolean);
 
 /** هل نص التقويم الحالي أسئلة وزارية من فصل الخطة وموضوعها
- * فعلًا؟ الوسم ما عاد ظاهرًا بالنص، فالمطابقة بنص السؤال نفسه
- * مع أسئلة البنك المجتازة بوابة الفصل والموضوع (v1.12.0):
- * خطة محفوظة تقويمها بيه سؤال مركّب من فصول أخرى تنكشف هنا
- * حتى تنبّه الواجهة لاستبداله، بلا مسّ بياناتها المحفوظة. */
+ * فعلًا؟ كل سطر لازم يكون حرفيًا سؤالًا مجتازًا البوابة
+ * (v1.13.0): النصف ما عاد يكفي، فسطر مخالف واحد يكشف النص
+ * كله حتى تنبّه الواجهة لاستبداله. */
 export function isMinisterialEvaluation(
   grade: number, chapter: string, topics: string[], text: string,
 ): boolean {
-  const lines = stripEvalTags(text).split("\n")
-    .map((x) => x.replace(/^\s*[0-9٠-٩]+\s*[-–.)]\s*/, "").trim()).filter(Boolean);
+  const lines = evalLines(text);
   if (!lines.length) return false;
   const eligibleTexts = new Set(
     scoreEvaluation(grade, chapter, topics)
       .filter((x) => x.eligible && (x.tier === "strong" || x.tier === "relevant"))
       .map((x) => x.q.q.trim()),
   );
-  const matched = lines.filter((x) => eligibleTexts.has(x)).length;
-  return matched >= Math.ceil(lines.length / 2);
+  return lines.every((x) => eligibleTexts.has(x));
+}
+
+/** علامة بوابة التقويم المحفوظة مع الخطة: الصف والفصل
+ * والمواضيع كما هي. غيابها أو اختلافها يعني النص ما انفحص
+ * لهذا الفصل وهاي المواضيع بعد، فيتنقّى قبل أي عرض. */
+export const evalGateKey = (grade: number, chapter: string, topics: string[]): string =>
+  `${grade}|${chapter}|${topics.join("\u0001")}`;
+
+export type PurifiedEvaluation = {
+  text: string;
+  gate: string;
+  /** تغيّر النص أو العلامة عن المحفوظ، فيلزم حفظهما */
+  changed: boolean;
+  /** أسطر قديمة بقت لأنها مطابقة حرفيًا */
+  kept: number;
+  /** أسطر قديمة انحذفت لأنها مخالفة أو مكررة أو فوق الخمسة */
+  removed: number;
+  pickedCount: number;
+  matchedCount: number;
+  /** الناتج أقل من خمسة أو فارغ: الواجهة تشرح، والورقة ما بيها شرح */
+  short: boolean;
+};
+
+/**
+ * تنقية صارمة لتقويم خطة محفوظة قديمة (v1.13.0): كل سطر بالنص
+ * القديم (بعد نزع الترقيم والوسوم) لازم يكون حرفيًا سؤالًا
+ * مجتازًا بوابة الفصل والموضوع. المطابق يبقى، والمخالف ينحذف
+ * كليًا بلا اقتطاع أجزائه، وتُملأ المجموعة حتى خمسة من
+ * المطابق فقط أو أقل/فارغة إن قلّ. الفارغ بقصد raad
+ * (blankOk) يبقى فارغًا وتنضبط علامته، والفارغ بلا قصد
+ * يُملأ بالمطابق. علامة مطابقة تعني النص انفحص أو عدّله raad
+ * بيده بعد الفحص، فيبقى حرفيًا. التنقية idempotent: فتح ثانٍ
+ * بلا أي تغيير.
+ */
+export function purifyEvaluation(
+  grade: number, chapter: string, topics: string[], text: string,
+  opts?: { gate?: string; blankOk?: boolean; variant?: number },
+): PurifiedEvaluation {
+  const gate = evalGateKey(grade, chapter, topics);
+  if (opts?.gate === gate) {
+    // باب سريع بلا حساب صلة: الرسم ومفتاحه يمرّان من هنا مع
+    // كل ضغطة حرف، والعلامة المطابقة حسمت الفحص أصلًا.
+    // matchedCount هنا -1 يعني ما انحسب، لا صفر مطابق
+    const n = evalLines(text).length;
+    return { text, gate, changed: false, kept: n, removed: 0, pickedCount: n, matchedCount: -1, short: n < 5 };
+  }
+  const scored = scoreEvaluation(grade, chapter, topics)
+    .filter((x) => x.eligible && (x.tier === "strong" || x.tier === "relevant"));
+  const matchedCount = scored.length;
+  const rawLines = evalLines(text);
+  if (!rawLines.length && opts?.blankOk) {
+    return {
+      text: "", gate, changed: text !== "" || opts.gate !== gate,
+      kept: 0, removed: 0, pickedCount: 0, matchedCount, short: true,
+    };
+  }
+  const eligibleTexts = new Set(scored.map((x) => x.q.q.trim()));
+  const picked: string[] = [];
+  const seen = new Set<string>();
+  let keptMatching = 0;
+  for (const line of rawLines) {
+    if (!eligibleTexts.has(line) || seen.has(line)) continue;
+    seen.add(line);
+    keptMatching += 1;
+    if (picked.length < 5) picked.push(line);
+  }
+  const kept = picked.length;
+  if (picked.length < 5) {
+    // الملء بمجموعة البديل المختارة أولًا (تنويعها محسوب)،
+    // ثم بقية المطابق بترتيب صلته — وكلها مجتازة البوابة
+    const variant = ((opts?.variant ?? 0) % 12 + 12) % 12;
+    const priorPicks = new Map<string, number>();
+    let firstPick: ScoredEval[] = [];
+    for (let v = 0; v <= variant; v++) {
+      firstPick = pickEvaluationSet(scored, priorPicks);
+      for (const x of firstPick) priorPicks.set(x.q.q, (priorPicks.get(x.q.q) ?? 0) + 1);
+    }
+    const candidates = [...firstPick.map((x) => x.q.q.trim()), ...scored.map((x) => x.q.q.trim())];
+    for (const q of candidates) {
+      if (picked.length >= 5) break;
+      if (seen.has(q)) continue;
+      seen.add(q);
+      picked.push(q);
+    }
+  }
+  const out = picked.map((q, i) => `${i + 1}- ${q}`).join("\n");
+  return {
+    text: out, gate,
+    changed: out !== text || opts?.gate !== gate,
+    kept, removed: rawLines.length - keptMatching + Math.max(0, keptMatching - 5),
+    pickedCount: picked.length, matchedCount, short: picked.length < 5,
+  };
+}
+
+/** شرح الواجهة إن صار التقويم أقل من خمسة أو فارغًا لقلّة
+ * المطابق نفسه، لا لتعديل يدوي. فارغ يعني ما في شرح يلزم.
+ * الشرح بالواجهة بس، ما يدخل الورقة المطبوعة أبدًا. */
+export function evalShortNote(
+  chapter: string, pickedCount: number, matchedCount: number, blankOk = false,
+): string {
+  if (pickedCount >= 5 || blankOk || matchedCount >= 5 || matchedCount < 0) return "";
+  if (matchedCount === 0)
+    return `ما في سؤال وزاري مطابق لفصل ${chapter} وموضوع الدرس بالبنك، فالتقويم فارغ وما ملّيناه بأسئلة من فصول أو مواضيع أخرى.`;
+  return `المطابق لفصل ${chapter} وموضوع الدرس ${matchedCount} فقط، فالتقويم ${pickedCount === 0 ? "فارغ" : `${pickedCount} ${pickedCount === 1 ? "سؤال" : "أسئلة"}`} وما أكملنا العدد بأسئلة من فصول أو مواضيع أخرى.`;
 }
