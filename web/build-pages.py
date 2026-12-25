@@ -125,12 +125,13 @@ def verify_programs(decoded: dict[str, str]) -> None:
     )
 
     check(
-        "lesson-plan 1.12.0 offline, strict chapter+topic gate, composite exclusion, hidden tags, fonts, annual backup & bridge markers",
+        "lesson-plan 1.13.0 offline, saved-plan eval purification, strict chapter+topic gate, composite exclusion, hidden tags, fonts, annual backup & bridge markers",
         "الخطة اليومية والسنوية" in lp
-        and "v1.12.0" in lp
-        and "v1.11.0" not in lp
+        and "v1.13.0" in lp
+        and "v1.12.0" not in lp
         and "تُستبعد كليًا" in lp
-        and "ما ملّيناه بأسئلة من فصول" in lp
+        and "نقّيت تقويم" in lp
+        and "ما في سؤال وزاري مطابق" in lp
         and "بلا وسوم سنة ودور" in lp
         and "openExamScope" in lp
         and "annualFiles" in lp
