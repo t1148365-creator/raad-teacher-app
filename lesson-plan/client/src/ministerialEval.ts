@@ -12,9 +12,16 @@
  * ومواضيعه المطابقة محسوبة من نص السؤال وحلّه بالبنك.
  *
  * القاعدة: التقويم ما ينكتب بالذكاء ولا بقالب محلي بعد اليوم.
- * الملمّ بموضوع الدرس نفسه ومفاهيمه الفرعية أولًا (v1.11.0)،
- * وإن نقص عن خمسة يُكمل بالأقرب جزئي الصلة فقط، ولا يُملأ
- * بأسئلة فصل بعيدة ولا يُخترع سؤال أبدًا.
+ * بوابة صارمة قبل الصلة (v1.12.0، بلاغ raad بلقطة 2026-12-25:
+ * سؤال مركّب «خصي ومبايض الضفدع؛ التخمر الكحولي واللبني؛
+ * الصفيحات الدموية والخلايا الخثرية» طلع بتقويم خطة مو فصله):
+ * أسئلة البنك الوزارية المركّبة أجزاؤها من فصول متعددة ومحفوظة
+ * تحت فصل واحد، فلا يكفي انتماء السؤال لمجموعة الفصل. لا يدخل
+ * التقويم إلا سؤال فصلُه مطابق تمامًا لفصل الخطة وموضوعه مطابق
+ * لموضوع الدرس، والمركّب متعدد الأجزاء يُستبعد كليًا إن كان أي
+ * جزء منه من فصل أو موضوع آخر — ما تُقتطع أجزاؤه، وما يُملأ
+ * النقص بأسئلة جزئية أو من فصول أخرى؛ إن قلّ المطابق تُعرض
+ * مجموعة أقل أو فارغة مع شرح بالواجهة.
  */
 export type EvalQuestion = { q: string; tag: string; topics: string[] };
 
@@ -2238,7 +2245,13 @@ const normAr = (s: string): string => s
   .map((w) => w.replace(/^(وال|فال|بال|كال|لل)/, "").replace(/^ال(?=.{3,})/, ""))
   .join(" ");
 
-const conceptText = (c: Concept): string => normAr(Array.isArray(c) ? c[0] : c);
+const conceptTextCache = new Map<string, string>();
+const conceptText = (c: Concept): string => {
+  const raw = Array.isArray(c) ? c[0] : c;
+  let t = conceptTextCache.get(raw);
+  if (t === undefined) { t = normAr(raw); conceptTextCache.set(raw, t); }
+  return t;
+};
 const conceptWeight = (c: Concept): number =>
   Array.isArray(c) ? c[1] : conceptText(c).includes(" ") ? 3 : 2;
 
@@ -2286,6 +2299,8 @@ function selectedConcepts(
 
 export type ScoredEval = {
   q: EvalQuestion;
+  /** اجتاز بوابة الفصل والموضوع الصارمة: كل أجزائه من فصل الخطة وموضوع الدرس */
+  eligible: boolean;
   /** صلة السؤال بموضوع الدرس نفسه: كلما علت كان ألمّ */
   score: number;
   tier: "strong" | "relevant" | "partial" | "far";
@@ -2322,8 +2337,61 @@ export function scoreEvaluation(
   const lexicon = TOPIC_CONCEPTS[`${grade}|${chapter}`] ?? {};
   const { perTopic, review } = selectedConcepts(grade, chapter, topics);
   const selectedNames = new Set(perTopic.keys());
+  // مراجعة الفصل: مواضيع الفصل كلها موضوع الدرس، فمفاهيمها كلها مختارة
+  const allSelected: Concept[] = review
+    ? Object.values(lexicon).flat()
+    : [...perTopic.values()].flat();
   const selectedConceptTexts = new Set<string>();
-  for (const cs of perTopic.values()) for (const c of cs) selectedConceptTexts.add(conceptText(c));
+  for (const c of allSelected) selectedConceptTexts.add(conceptText(c));
+
+  // مفاهيم «أجنبية»: مفاهيم مواضيع أخرى من الفصل نفسه أو فصول
+  // أخرى من الصف نفسه، غير موجودة بمفاهيم موضوع الدرس. وجودها
+  // بنص السؤال دليل أن جزءًا منه من فصل أو موضوع آخر. المفاهيم
+  // العامة خفيفة الوزن (إفراز، أنسجة نباتية) ما تُعد دليلًا.
+  const foreignConcepts: Concept[] = [];
+  const seenForeign = new Set<string>();
+  for (const [key, topicsLex] of Object.entries(TOPIC_CONCEPTS)) {
+    if (!key.startsWith(`${grade}|`)) continue;
+    for (const concepts of Object.values(topicsLex)) {
+      for (const c of concepts) {
+        const t = conceptText(c);
+        if (selectedConceptTexts.has(t) || seenForeign.has(t)) continue;
+        if (conceptWeight(c) < 2) continue;
+        seenForeign.add(t);
+        foreignConcepts.push(c);
+      }
+    }
+  }
+  const segHasSelected = (seg: string): boolean =>
+    allSelected.some((c) => conceptHits(seg, c));
+  /** جزء سؤال «أجنبي»: عبارة مفهوم من فصل/موضوع آخر، أو مفهوم
+   * أجنبي بجزء ما بيه أي مفهوم من موضوع الدرس، أو مفهومان
+   * أجنبيان فأكثر. مفهوم أجنبي مفرد عابر بسؤال موضوعه واضح
+   * (هيبارين «في الدم») ما يستبعد السؤال وحده. */
+  const foreignPhrases = foreignConcepts.map(conceptText).filter((t) => t.includes(" "));
+  const foreignSingles = foreignConcepts.map(conceptText).filter((t) => !t.includes(" "));
+  const segForeign = (seg: string): boolean => {
+    if (foreignPhrases.some((p) => seg.includes(p))) return true;
+    const words = seg.split(" ");
+    let singles = 0;
+    for (const s of foreignSingles) {
+      if (words.some((w) => w.startsWith(s))) {
+        singles += 1;
+        if (singles >= 2) return true;
+      }
+    }
+    return singles >= 1 && !segHasSelected(seg);
+  };
+  /** بوابة الفصل والموضوع: المركّب بفواصل منقوطة لازم كل جزء
+   * منه يذكر مفهومًا من موضوع الدرس وما بيه مفهوم أجنبي، وإلا
+   * يُستبعد كليًا. وبقية الأسئلة تُفحص أجزاؤها بالفواصل العادية
+   * ونصها كله، فأي جزء من فصل أو موضوع آخر يستبعدها. */
+  const passesGate = (rawQ: string, normQ: string): boolean => {
+    const semi = rawQ.split("؛").map((s) => normAr(s)).filter((s) => s.length > 2);
+    if (semi.length > 1) return semi.every((seg) => segHasSelected(seg) && !segForeign(seg));
+    const commaSegs = rawQ.split(/[،,]/).map((s) => normAr(s)).filter((s) => s.length > 2);
+    return !segForeign(normQ) && commaSegs.every((seg) => !segForeign(seg));
+  };
 
   return pool.map((q) => {
     const normQ = normAr(q.q);
@@ -2394,20 +2462,16 @@ export function scoreEvaluation(
     // آخر، ولا يُحسب إن كانت مفاهيم السؤال كلها خارج الموضوع
     const tagMatch = q.topics.some((t) => topics.includes(t));
     if (tagMatch && selScore > 0) score += q.topics.length <= 2 ? 0.8 : 0.3;
-    if (selScore === 0 && otherTopicsHit === 0 && tagMatch && !review) score = 0.9;
+    // الوسم وحده ما عاد يدخّل سؤالًا (v1.12.0): موضوع الدرس لازم
+    // يظهر بمفاهيمه بنص السؤال نفسه، وإلا فهو خارج البوابة
     if (selScore === 0 && otherTopicsHit > 0) score = Math.min(score, 0);
 
-    // سؤال متعدد الأجزاء أغلب أجزائه خارج الموضوع جزئي لا ملمّ:
-    // «وظيفة: الأقراص البينية؛ النسيج الأساس؛ الهيبارين» ثلثه فقط
-    const segments = q.q.split(/[،؛]/).map((s) => normAr(s)).filter((s) => s.length > 2);
-    if (segments.length >= 3 && selScore > 0 && !isComparison) {
-      const allSelected = [...perTopic.values()].flat();
-      const relevantSegments = segments.filter((seg) =>
-        allSelected.some((c) => conceptHits(seg, c))).length;
-      const choice = /(اجب عن|أجب عن)/.test(q.q);
-      const floor = choice ? 0.55 : 0.25;
-      score *= floor + (1 - floor) * (relevantSegments / segments.length);
-    }
+    // البوابة الصارمة: فصل مطابق وموضوع مطابق، والمركّب اللي أي
+    // جزء منه من فصل أو موضوع آخر يُستبعد كليًا بلا اقتطاع
+    const eligible = passesGate(q.q, normQ) && (review || selScore > 0);
+    // مراجعة الفصل: سؤال من مجموعة الفصل بلا جزء أجنبي يدخل ولو
+    // ما ذكر مفهومًا من المعجم، فالفصل كله موضوع الدرس
+    if (review && eligible && score < 2) score = 2;
 
 
     // الأحدث وزاريًا يتقدم عند تساوي الصلة
@@ -2417,9 +2481,15 @@ export function scoreEvaluation(
     // عند تقارب الصلة، فالوسم الكامل أوثق عند raad وطلابه
     if (score > 0 && !year) score -= 0.6;
 
-    const tier: ScoredEval["tier"] =
-      score >= 3.5 ? "strong" : score >= 1.8 ? "relevant" : score >= 0.8 ? "partial" : "far";
-    return { q, score, tier, axis: evalAxis(normQ), primaryConcept, coveredTopics, matchedConcepts };
+    // مجتاز البوابة ومفهوم موضوعه ظاهر بنصه ما ينزل عن «مطابق»
+    // بخصم صلة عابرة: سؤال الكامبيوم الوعائي والفليني مرستيمي
+    // صريح، وخصم كلمة «الوعائي» كان يفرّغ موضوع المرستيمية كله
+    const tier: ScoredEval["tier"] = !eligible
+      ? "far"
+      : score >= 3.5 ? "strong"
+      : score >= 1.8 || selScore >= 2 ? "relevant"
+      : score >= 0.8 ? "partial" : "far";
+    return { q, eligible, score, tier, axis: evalAxis(normQ), primaryConcept, coveredTopics, matchedConcepts };
   }).sort((a, b) => b.score - a.score);
 }
 
@@ -2451,19 +2521,19 @@ const jaccard = (a: Set<string>, b: Set<string>): number => {
 };
 
 /**
- * اختيار خمسة أسئلة وزارية ملمة بموضوع الدرس: صلة أولًا، ثم
- * تنويع على محاور الموضوع (تعريف، موقع ووظيفة، مقارنة، تعليل،
- * تعداد) ومواضيع الدرس ومفاهيمه، فلا يتكرر مفهوم واحد خمس
- * مرات. إن قلّ الملمّ عن خمسة يُكمل بالأقرب جزئي الصلة بترتيب
- * صلته، ولا يُملأ بأسئلة فصل بعيدة أبدًا: قد تطلع المجموعة
- * أقل من خمسة وهذا أصدق من سؤال خارج الموضوع.
+ * اختيار خمسة أسئلة وزارية من فصل الخطة وموضوع الدرس نفسه:
+ * صلة أولًا، ثم تنويع على محاور الموضوع (تعريف، موقع ووظيفة،
+ * مقارنة، تعليل، تعداد) ومواضيع الدرس ومفاهيمه، فلا يتكرر
+ * مفهوم واحد خمس مرات. إن قلّ المطابق عن خمسة تُعرض مجموعة
+ * أقل أو فارغة (v1.12.0): ما يُملأ النقص بأسئلة جزئية الصلة
+ * ولا من فصول أو مواضيع أخرى أبدًا.
  * variant يبدّل المجموعة بأخرى بنفس الصلة: أسئلة المجموعات
- * السابقة تنخصم فتتقدم بدائلها الملمة.
+ * السابقة تنخصم فتتقدم بدائلها المطابقة.
  */
 function pickEvaluationSet(
   scored: ScoredEval[], priorPicks: Map<string, number>,
 ): ScoredEval[] {
-  const candidates = scored.filter((x) => x.tier !== "far");
+  const candidates = scored.filter((x) => x.eligible && (x.tier === "strong" || x.tier === "relevant"));
   const picked: ScoredEval[] = [];
   const pickedTexts = new Set<string>();
   const axisCount = new Map<string, number>();
@@ -2475,13 +2545,6 @@ function pickEvaluationSet(
     let bestValue = -Infinity;
     for (const x of candidates) {
       if (pickedTexts.has(x.q.q)) continue;
-      // الجزئي ما يدخل إلا إذا ما بقى ملمّ يكمل الخمسة، وبحد
-      // سؤالين: مجموعة أغلبها جزئي ما عادت ملمة بالموضوع
-      const remainingMatched = candidates.filter((y) =>
-        !pickedTexts.has(y.q.q) && y.tier !== "partial").length;
-      if (x.tier === "partial" && picked.length + remainingMatched >= 5) continue;
-      const partialCap = candidates.some((y) => y.tier !== "partial") ? 2 : 5;
-      if (x.tier === "partial" && picked.filter((y) => y.tier === "partial").length >= partialCap) continue;
       let value = x.score;
       value -= 8 * (priorPicks.get(x.q.q) ?? 0);
       value += 2.2 * x.coveredTopics.filter((t) => !covered.has(t)).length;
@@ -2522,22 +2585,23 @@ export function buildEvaluation(
   }
   return {
     text: picked.map((x, i) => `${i + 1}- ${x.q.q}`).join("\n"),
-    usedMatched: picked.filter((x) => x.tier !== "partial").length,
-    usedPartial: picked.filter((x) => x.tier === "partial").length,
+    usedMatched: picked.length,
+    // ما عاد في جزئي يدخل المجموعة (v1.12.0)؛ الحقل باقٍ لتوافق الواجهة
+    usedPartial: 0,
     matchedCount,
     chapterCount: evalPool(grade, chapter).length,
     pickedCount: picked.length,
   };
 }
 
-/** سؤال وزاري بديل واحد ملمّ بموضوع الدرس ما موجود بالمجموعة
- * الحالية، بترتيب الصلة والتنويع عن أسئلة المجموعة نفسها.
- * البعيد عن الموضوع ما يطلع بديلًا أبدًا. */
+/** سؤال وزاري بديل واحد من فصل الخطة وموضوع الدرس نفسه ما
+ * موجود بالمجموعة الحالية، بترتيب الصلة والتنويع عن أسئلة
+ * المجموعة نفسها. اللي ما يجتاز البوابة ما يطلع بديلًا أبدًا. */
 export function alternativeEvalQuestion(
   grade: number, chapter: string, topics: string[], currentText: string, variant: number,
 ): EvalQuestion | null {
   const scored = scoreEvaluation(grade, chapter, topics)
-    .filter((x) => x.tier !== "far" && !currentText.includes(x.q.q));
+    .filter((x) => x.eligible && (x.tier === "strong" || x.tier === "relevant") && !currentText.includes(x.q.q));
   if (!scored.length) return null;
   const currentAxes = new Set<string>();
   const currentConcepts = new Set<string>();
@@ -2567,13 +2631,22 @@ export function alternativeEvalQuestion(
 export const stripEvalTags = (text: string): string =>
   text.split("\n").map((line) => line.replace(/\s*\(وزاري[^)]*\)\s*$/, "")).join("\n");
 
-/** هل نص التقويم الحالي أسئلة من البنك الوزاري فعلًا؟ الوسم ما
- * عاد ظاهرًا بالنص، فالمطابقة بنص السؤال نفسه مع بنك الفصل. */
-export function isMinisterialEvaluation(grade: number, chapter: string, text: string): boolean {
+/** هل نص التقويم الحالي أسئلة وزارية من فصل الخطة وموضوعها
+ * فعلًا؟ الوسم ما عاد ظاهرًا بالنص، فالمطابقة بنص السؤال نفسه
+ * مع أسئلة البنك المجتازة بوابة الفصل والموضوع (v1.12.0):
+ * خطة محفوظة تقويمها بيه سؤال مركّب من فصول أخرى تنكشف هنا
+ * حتى تنبّه الواجهة لاستبداله، بلا مسّ بياناتها المحفوظة. */
+export function isMinisterialEvaluation(
+  grade: number, chapter: string, topics: string[], text: string,
+): boolean {
   const lines = stripEvalTags(text).split("\n")
     .map((x) => x.replace(/^\s*[0-9٠-٩]+\s*[-–.)]\s*/, "").trim()).filter(Boolean);
   if (!lines.length) return false;
-  const poolTexts = new Set(evalPool(grade, chapter).map((x) => x.q.trim()));
-  const matched = lines.filter((x) => poolTexts.has(x)).length;
+  const eligibleTexts = new Set(
+    scoreEvaluation(grade, chapter, topics)
+      .filter((x) => x.eligible && (x.tier === "strong" || x.tier === "relevant"))
+      .map((x) => x.q.q.trim()),
+  );
+  const matched = lines.filter((x) => eligibleTexts.has(x)).length;
   return matched >= Math.ceil(lines.length / 2);
 }

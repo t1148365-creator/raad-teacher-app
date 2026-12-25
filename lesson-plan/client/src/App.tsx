@@ -1699,7 +1699,7 @@ export function App() {
               <p className="text-[22px] font-bold leading-snug">خطة درس الغد،<br />بثلاث خطوات.</p>
               <p className="mt-1 text-[13px] text-white/65">الثالث متوسط والسادس العلمي · على فورمتك الرسمية</p>
             </div>
-            <span className="shrink-0 rounded-full bg-[#c6e265] px-2.5 py-1 text-[11px] font-bold text-[#0b3b39]" dir="ltr">v1.11.0</span>
+            <span className="shrink-0 rounded-full bg-[#c6e265] px-2.5 py-1 text-[11px] font-bold text-[#0b3b39]" dir="ltr">v1.12.0</span>
           </div>
           <nav className="mt-4 flex gap-1 rounded-2xl bg-white/10 p-1" aria-label="أقسام البرنامج">
             {([["new", "خطة جديدة"], ["saved", `خططي${all.data ? ` (${all.data.plans.length})` : ""}`], ["samples", "النموذجان"]] as const).map(([v, l]) => (
@@ -3659,20 +3659,20 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
       return (
         <div className={box} role="group" aria-label="بدائل أسئلة التقويم الوزارية">
           <p className="text-[13px] leading-relaxed">
-            <b>أسئلة وزارية حقيقية من بنكك</b> ملمة بموضوع الدرس نفسه، وبلا وسوم سنة ودور
-            بالورقة: {info.matchedCount} ملمة بموضوع الدرس، من {info.chapterCount} بفصل {plan.chapter} كله
+            <b>أسئلة وزارية حقيقية من بنكك</b> خاصة بفصل {plan.chapter} وموضوع الدرس نفسه
+            فقط، وبلا وسوم سنة ودور بالورقة: {info.matchedCount} مطابقة للفصل والموضوع،
+            من {info.chapterCount} بفصل {plan.chapter} كله
             {plan.grade === 3 ? " (الثالث على اعتمادك: وزاري ٢٠٢٥ و٢٠٢٦ فقط)" : ""}.
+            الأسئلة المركّبة اللي أي جزء منها من فصل أو موضوع آخر تُستبعد كليًا.
             {info.pickedCount === 0
-              ? " ما في سؤال وزاري ملمّ بهذا الموضوع بالبنك، فما عرضنا أسئلة بعيدة من الفصل."
-              : info.usedPartial > 0
-                ? ` الملمّ تمامًا ${info.usedMatched} من ٥، والباقي الأقرب لموضوع الدرس بترتيب صلته، وما ملّينا بأسئلة فصل بعيدة.`
-                : info.pickedCount < 5
-                  ? ` الملمّ بموضوع الدرس ${info.pickedCount} فقط، فعرضناها كلها وما أضفنا أسئلة بعيدة من الفصل.`
-                  : ""}
+              ? " ما في سؤال وزاري مطابق لهذا الفصل والموضوع بالبنك، فالتقويم فارغ وما ملّيناه بأسئلة من فصول أو مواضيع أخرى."
+              : info.pickedCount < 5
+                ? ` المطابق للفصل والموضوع ${info.pickedCount} فقط، فعرضناها كلها وما أكملنا العدد بأسئلة من فصول أو مواضيع أخرى.`
+                : ""}
           </p>
-          {d.evaluation.trim() && !isMinisterialEvaluation(plan.grade, plan.chapter, d.evaluation) && (
+          {d.evaluation.trim() && !isMinisterialEvaluation(plan.grade, plan.chapter, d.topics, d.evaluation) && (
             <p className="mt-1.5 rounded-xl bg-[#7a1f1f]/10 px-3 py-2 text-[13px] leading-relaxed">
-              التقويم الحالي مو من بنكك الوزاري (خطة قديمة أو مكتوب يدويًا). استبدله بمجموعة وزارية ملمة بموضوع الدرس:
+              التقويم الحالي مو كله وزاريًا من فصل {plan.chapter} وموضوع الدرس (خطة قديمة أو مكتوب يدويًا أو بيه سؤال مركّب أجزاؤه من فصول أخرى). استبدله بمجموعة وزارية خاصة بالفصل والموضوع:
             </p>
           )}
           <div className="mt-2.5 flex flex-wrap gap-2">
@@ -3825,7 +3825,7 @@ function PlanEditor({ plan, gen, mode, onMode: setMode, restoredNotice, initialS
         className={`${input} leading-relaxed disabled:opacity-60`} />
       {key === "evaluation" && (
         <p className="mt-1 text-[12px] leading-relaxed text-[var(--dim)]">
-          أسئلة وزارية حقيقية من بنكك ملمة بموضوع الدرس نفسه ومفاهيمه، وبلا وسوم سنة ودور بالورقة.
+          أسئلة وزارية حقيقية من بنكك خاصة بفصل {plan.chapter} وموضوع الدرس نفسه فقط، وبلا وسوم سنة ودور بالورقة. إن قلّ المطابق يطلع التقويم أقل من خمسة أو فارغًا ولا يُملأ من فصول أخرى.
           بدّل المجموعة أو سؤالًا واحدًا من «بدائل وزارية»، وتكدر تعدّل النص يدويًا هم.
         </p>
       )}
