@@ -75,6 +75,7 @@
         calc(28px + env(safe-area-inset-bottom, 0px))
         max(16px, env(safe-area-inset-left, 0px));
       line-height: 1.55;
+      font-variant-numeric: tabular-nums;
     }
 
     .container {
@@ -155,7 +156,7 @@
       font-size: 0.9rem;
       color: var(--brand);
       list-style-position: inside;
-      min-height: 28px;
+      min-height: 44px;
       display: flex;
       align-items: center;
       gap: 8px;
@@ -244,6 +245,7 @@
       background: rgba(255, 255, 255, 0.16);
       color: #ffffff;
       border-radius: 999px;
+      min-height: 44px;
       padding: 7px 14px;
       font: inherit;
       font-weight: 800;
@@ -256,12 +258,12 @@
     .program-viewer-nav { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
     .program-viewer-nav button {
       border:1px solid rgba(255,255,255,.28); background:rgba(255,255,255,.14); color:#fff;
-      border-radius:999px; padding:7px 13px; font:inherit; font-weight:800; cursor:pointer;
+      border-radius:999px; min-height:44px; padding:7px 13px; font:inherit; font-weight:800; cursor:pointer;
       touch-action:manipulation; -webkit-tap-highlight-color:transparent;
     }
     .program-viewer-nav button:hover { background:rgba(255,255,255,.24); }
     .program-viewer-nav button.is-active { background:#c6e265; color:#0b3b39; border-color:#c6e265; }
-    @media (max-width:640px){ .program-viewer-title{display:none} .program-viewer-nav button{padding:6px 10px;font-size:13px} }
+    @media (max-width:640px){ .program-viewer-title{display:none} .program-viewer-nav button{min-height:44px;padding:6px 10px;font-size:13px} }
 
     .program-viewer-stage {
       position: relative;
@@ -502,7 +504,7 @@
     .btn-secondary:hover:not(:disabled) { border-color: var(--brand); }
 
     .btn-danger {
-      min-height: 40px;
+      min-height: 44px;
       padding: 6px 12px;
       font-size: 0.85rem;
       background: transparent;
@@ -554,6 +556,29 @@
       clip: rect(0 0 0 0);
       white-space: nowrap;
       border: 0;
+    }
+
+    /* Accessibility polish (Google design standards): visible keyboard focus,
+       comfortable touch targets above, tabular numerals, reduced motion. */
+    a:focus-visible, button:focus-visible, summary:focus-visible,
+    input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: 3px solid var(--brand);
+      outline-offset: 2px;
+    }
+    .program-viewer-bar a:focus-visible,
+    .program-viewer-bar button:focus-visible {
+      outline-color: #c6e265;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        scroll-behavior: auto !important;
+      }
+      .program-card:hover, .program-card:active,
+      .program-card.is-pressed, button:active,
+      .program-viewer-close:active { transform: none; }
     }
   </style>
 </head>
