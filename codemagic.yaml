@@ -90,7 +90,7 @@ workflows:
       - name: Build iOS Simulator app zip for Appetize
         script: |
           set -euo pipefail
-          xcodegen generate
+          for f in RaadTeacher/Resources/*.gz.b64; do python3 scripts/decode_resource.py "$f" "${f%.gz.b64}"; done; ls -lh RaadTeacher/Resources/; test -s RaadTeacher/Resources/sijilli.html; test -s RaadTeacher/Resources/generator.html; test -s RaadTeacher/Resources/lesson-plan.html; xcodegen generate
           mkdir -p dist build/simulator
           build_sim() {
             xcodebuild \
@@ -112,7 +112,7 @@ workflows:
             build_sim "arm64" 2>&1 | tee build/simulator/build-arm64.log
           fi
           APP_PATH="build/simulator/DerivedData/Build/Products/Release-iphonesimulator/RaadTeacher.app"
-          test -d "$APP_PATH"
+          test -d "$APP_PATH"; ls -lh "$APP_PATH"/*.html; test -s "$APP_PATH/sijilli.html"; test -s "$APP_PATH/generator.html"; test -s "$APP_PATH/lesson-plan.html"
           echo "App: $APP_PATH"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist"
