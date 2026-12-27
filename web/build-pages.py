@@ -83,6 +83,14 @@ def verify_programs(decoded: dict[str, str]) -> None:
         html = decoded[name]
         check(f"{name}.html non-empty & closed", len(html) > 1000 and "</html>" in html.lower(), f"{len(html)} chars")
 
+    index_html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    check(
+        "index cards match program versions",
+        '<span class="card-version">1.2.8</span>' in index_html
+        and '<span class="card-version">1.3.8</span>' in index_html
+        and "6,003 سؤال" in index_html,
+    )
+
     sij = decoded["sijilli"]
     gen = decoded["generator"]
     lp = decoded["lesson-plan"]
