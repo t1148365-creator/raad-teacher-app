@@ -86,7 +86,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     index_html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     check(
         "index cards match program versions",
-        '<span class="card-version">1.2.8</span>' in index_html
+        '<span class="card-version">1.2.9</span>' in index_html
         and '<span class="card-version">1.3.8</span>' in index_html
         and "6,003 سؤال" in index_html,
     )
@@ -96,9 +96,9 @@ def verify_programs(decoded: dict[str, str]) -> None:
     lp = decoded["lesson-plan"]
 
     check(
-        "sijilli 1.2.8, excel & 5MB guards",
-        "الإصدار 1.2.8" in sij
-        and 'content="1.2.8"' in sij
+        "sijilli 1.2.9, excel & 5MB guards",
+        "الإصدار 1.2.9" in sij
+        and 'content="1.2.9"' in sij
         and "btn-telegram-publish" in sij
         and "مشاركة (واتساب وغيره)" in sij
         and "remedial-alert" in sij
