@@ -125,6 +125,9 @@
       "  #raad-web-shell-bar a.raad-ws-pill{font-size:12px !important;padding:5px 9px !important;min-height:44px !important;}",
       "}",
       "@media (prefers-reduced-motion: reduce){#raad-web-shell-bar a.raad-ws-pill{transition:none;}}",
+      // Phone perf across all programs: backdrop blur repaints on every
+      // scroll frame; flatten it on small screens only (design unchanged).
+      "@media (max-width:820px){*,*::before,*::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}}",
       "@media print{",
       "  #raad-web-shell-bar{display:none !important;}",
       "}"

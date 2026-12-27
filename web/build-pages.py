@@ -118,8 +118,8 @@ def verify_programs(decoded: dict[str, str]) -> None:
     )
     check("generator zero unsolved", unsolved == 0, str(unsolved))
     check(
-        "generator zero missing ./assets/",
-        "./assets/" not in gen and gen.count("data:image/jpeg;base64,") >= 44,
+        "generator drawings present for lazy split",
+        gen.count("data:image/jpeg;base64,") >= 44,
         f"jpegs={gen.count('data:image/jpeg;base64,')}",
     )
     check(
@@ -166,6 +166,63 @@ def verify_programs(decoded: dict[str, str]) -> None:
 
     combined = sij + gen + lp
     check("zero embedded secrets", not SECRET_RE.search(combined))
+
+
+def split_heavy_program(html: str, program: str, build_id: str, out_dir: pathlib.Path) -> str:
+    """Split heavy inline payloads out of a program page (web only).
+
+    The generator page was 10.4MB of HTML: a 4.4MB question-bank script,
+    2.6MB of base64 drawing images inside the app bundle, and the bundle
+    itself. The phone had to download, parse, and keep all of it in memory
+    on every open, and the kept-alive iframe made every other program feel
+    heavy too. Now the page is a small shell: the bank and app scripts are
+    separate deferred files (parsed after first paint, cached on their
+    own), and each drawing is a lazy image file fetched only when a
+    solution actually shows it. File names carry the build id so a new
+    publish never serves a stale bank from cache. The iOS resources are
+    untouched; this transform runs only for the web bundle.
+    """
+    if program == "generator":
+        assets_dir = out_dir / "assets"
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        image_count = 0
+
+        def extract_image(match: re.Match) -> str:
+            nonlocal image_count
+            key, payload = match.group(1), match.group(2)
+            (assets_dir / f"gen-{key}.jpg").write_bytes(base64.b64decode(payload))
+            image_count += 1
+            return f'{key}:"./assets/gen-{key}.jpg"'
+
+        html = re.sub(
+            r'([A-Za-z0-9_]+):"data:image/jpeg;base64,([A-Za-z0-9+/=]+)"',
+            extract_image,
+            html,
+        )
+        if image_count < 44:
+            raise SystemExit(f"generator image split failed: only {image_count} images extracted")
+        print(f"PASS generator images split to lazy files ({image_count})")
+
+    counter = 0
+
+    def extract_script(match: re.Match) -> str:
+        nonlocal counter
+        attrs, body = match.group(1), match.group(2)
+        if "src=" in attrs or len(body) < 20000:
+            return match.group(0)
+        counter += 1
+        if "__BIOLOGY_STANDALONE__" in body[:200]:
+            name = f"{program}-bank-{build_id}.js"
+        else:
+            name = f"{program}-app{counter}-{build_id}.js"
+        (out_dir / name).write_text(body, encoding="utf-8")
+        if 'type="module"' in attrs:
+            return f'<script type="module" crossorigin src="./{name}"></script>'
+        return f'<script defer src="./{name}"></script>'
+
+    html = re.sub(r"<script([^>]*)>(.*?)</script>", extract_script, html, flags=re.S)
+    print(f"PASS {program} heavy scripts split ({counter} files), shell {len(html):,} chars")
+    return html
 
 
 def inject_web_shell(html: str, program: str, build_id: str) -> str:
@@ -237,7 +294,8 @@ def main() -> None:
     verify_programs(decoded)
 
     for name in PROGRAMS:
-        injected = inject_web_shell(decoded[name], name, build_id)
+        split = split_heavy_program(decoded[name], name, build_id, out_dir)
+        injected = inject_web_shell(split, name, build_id)
         (out_dir / f"{name}.html").write_text(injected, encoding="utf-8")
 
     version, build = app_version()

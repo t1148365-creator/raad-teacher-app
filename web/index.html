@@ -580,6 +580,15 @@
       .program-card.is-pressed, button:active,
       .program-viewer-close:active { transform: none; }
     }
+    /* Phone perf: blur/shadow repainting while scrolling made every
+       program feel heavy on the phone; flatten effects there only. */
+    @media (max-width: 820px) {
+      *, *::before, *::after {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+      }
+      .program-card, .hero, .panel { box-shadow: 0 2px 8px rgba(13, 50, 44, 0.10) !important; }
+    }
   </style>
 </head>
 <body>
@@ -1189,6 +1198,7 @@
         var program = card.getAttribute("data-program");
         var title = card.getAttribute("data-title") || "برامج الأستاذ raad";
         if (!program) return;
+        if (program !== "generator") unloadGeneratorFrame();
         activeProgram = program;
         viewerTitle.textContent = title;
         document.querySelectorAll("[data-switch]").forEach(function (btn) {
@@ -1224,12 +1234,24 @@
         }
       }
 
+      // The generator frame holds the 6003-question bank in memory; keeping
+      // it alive behind the other programs made the whole phone heavy.
+      // Unload it on close/switch (its data is saved in local storage);
+      // the light programs stay warm for instant reopening.
+      function unloadGeneratorFrame() {
+        var frame = frames.generator;
+        if (!frame) return;
+        frame.remove();
+        delete frames.generator;
+      }
+
       function closeProgram() {
         activeProgram = "";
         viewer.classList.remove("is-open");
         viewer.setAttribute("aria-hidden", "true");
         document.body.classList.remove("program-open");
         viewerLoading.classList.remove("is-visible");
+        unloadGeneratorFrame();
       }
 
       document.querySelectorAll("[data-switch]").forEach(function (btn) {
@@ -1313,41 +1335,10 @@
           try { localStorage.setItem("raad-sw-check", String(Date.now())); } catch (e) {}
           reg.update().catch(function () {});
         }
-        // The generator page (~3.1MB gzipped) is refreshed only when idle
-        // and only if its ETag actually changed; a HEAD request is bytes.
-        function refreshGeneratorWhenIdle() {
-          if (!navigator.onLine) return;
-          if (navigator.connection && navigator.connection.saveData) return;
-          var idle = window.requestIdleCallback || function (fn) { setTimeout(fn, 4000); };
-          idle(function () {
-            fetch("./generator.html", { method: "HEAD", cache: "no-store" })
-              .then(function (res) {
-                var etag = res.headers.get("etag") || res.headers.get("last-modified") || "";
-                if (!etag) return null;
-                var seen = "";
-                try { seen = localStorage.getItem("raad-generator-etag") || ""; } catch (e) {}
-                if (seen === etag) return null;
-                if (!seen) {
-                  // First check: the cached copy is current, just record
-                  // its fingerprint instead of downloading 3.1MB again.
-                  try { localStorage.setItem("raad-generator-etag", etag); } catch (e) {}
-                  return null;
-                }
-                return fetch("./generator.html", { cache: "no-store" }).then(function (full) {
-                  if (!full.ok) return null;
-                  return caches.open("raad-teacher-web-__BUILD_ID__").then(function (cache) {
-                    return cache.put("./generator.html", full).then(function () {
-                      try { localStorage.setItem("raad-generator-etag", etag); } catch (e) {}
-                      if (seen && swStatus) {
-                        swStatus.textContent = "وصل تحديث — يظهر بالفتح الجاي";
-                      }
-                    });
-                  });
-                });
-              })
-              .catch(function () {});
-          }, { timeout: 15000 });
-        }
+        // No background download of the generator payload: fetching it
+        // while raad used the other programs made the whole phone stutter.
+        // Its versioned bank/app files are fetched once, on first open
+        // after a publish, with the shell already on screen.
         window.addEventListener("load", function () {
           navigator.serviceWorker
             .register("./sw.js?v=__BUILD_ID__", { updateViaCache: "none" })
@@ -1356,7 +1347,6 @@
               document.addEventListener("visibilitychange", function () {
                 if (document.visibilityState === "visible") checkForUpdate(reg);
               });
-              refreshGeneratorWhenIdle();
               return navigator.serviceWorker.ready;
             })
             .then(function () {

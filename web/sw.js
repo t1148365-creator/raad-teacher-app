@@ -9,14 +9,20 @@ const CORE_ASSETS = [
   "./apple-touch-icon.png",
   "./fonts.css"
 ];
-// Light programs are precached so they work offline after the first visit.
-// generator.html is ~10.4MB raw / ~3.1MB gzipped (6003-question bank), so it
-// is NOT precached on every update: re-downloading it in the background on
-// each publish made the phone stutter. It is cached when first opened,
-// carried over across shell updates (see activate), and refreshed by a
-// light HEAD/ETag check from the home page when idle.
-const PROGRAM_ASSETS = ["./sijilli.html", "./lesson-plan.html"];
-const CARRY_OVER = ["./generator.html"];
+// Program shells and the light programs' scripts are precached so they
+// work offline after the first visit. The generator bank/app scripts and
+// drawing images are NOT precached on every update: re-downloading them
+// in the background on each publish made the phone stutter. They are
+// cached when first opened (versioned file names, so never stale) and
+// drawings are fetched lazily only when a solution shows them.
+const PROGRAM_ASSETS = [
+  "./sijilli.html",
+  "./sijilli-app1-__BUILD_ID__.js",
+  "./lesson-plan.html",
+  "./lesson-plan-app1-__BUILD_ID__.js",
+  "./generator.html"
+];
+const CARRY_OVER = [];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -74,7 +80,11 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   const isAltStoreSource = url.pathname.endsWith("/altstore-source.json");
-  const isGenerator = url.pathname.endsWith("/generator.html");
+  // Versioned generator payloads and lazy drawings: cache-first with no
+  // background revalidation (their names change with each build).
+  const isGeneratorPayload =
+    /\/generator-(bank|app\d+)-[^/]+\.js$/.test(url.pathname) ||
+    url.pathname.includes("/assets/gen-");
 
   const networkFetch = () =>
     fetch(req).then((response) => {
@@ -98,13 +108,12 @@ self.addEventListener("fetch", (event) => {
 
   // Everything else is cache-first for an instant open (no waiting on the
   // network, no 3.5s timeout hang). Light pages revalidate in the
-  // background so the next open is fresh; the heavy generator page is
-  // never re-downloaded just for opening it — the home page refreshes it
-  // when idle only if its ETag changed.
+  // background so the next open is fresh; versioned generator payloads
+  // are never re-downloaded just for opening them.
   event.respondWith(
     caches.match(req, { ignoreSearch: true }).then((cached) => {
       if (cached) {
-        if (!isGenerator) event.waitUntil(networkFetch().catch(() => {}));
+        if (!isGeneratorPayload) event.waitUntil(networkFetch().catch(() => {}));
         return cached;
       }
       return networkFetch().catch(async () => {
