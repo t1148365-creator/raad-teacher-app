@@ -86,7 +86,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     index_html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     check(
         "index cards match program versions",
-        '<span class="card-version">1.2.10</span>' in index_html
+        '<span class="card-version">1.2.7</span>' in index_html
         and '<span class="card-version">1.3.8</span>' in index_html
         and "6,003 سؤال" in index_html,
     )
@@ -96,9 +96,9 @@ def verify_programs(decoded: dict[str, str]) -> None:
     lp = decoded["lesson-plan"]
 
     check(
-        "sijilli 1.2.10, excel & 5MB guards",
-        "الإصدار 1.2.10" in sij
-        and 'content="1.2.10"' in sij
+        "sijilli 1.2.7 restored, excel & 5MB guards",
+        "الإصدار 1.2.7" in sij
+        and 'content="1.2.7"' in sij
         and "btn-telegram-publish" in sij
         and "مشاركة (واتساب وغيره)" in sij
         and "remedial-alert" in sij
@@ -106,8 +106,9 @@ def verify_programs(decoded: dict[str, str]) -> None:
         and "excelSheetName" in sij
         and "MAX_IMPORT_BYTES" in sij
         and "-webkit-text-fill-color:#c62828" in sij
-        and "تحميل قوائم خارجية (ملغي)" in sij
-        and 'id="file-import" aria-label="تحميل قوائم خارجية ملغي" disabled' in sij,
+        and "تحميل قوائم (CSV/TXT)" in sij
+        and "تحميل قوائم خارجية (ملغي)" not in sij
+        and "dedupeStudents" in sij,
     )
 
     m = re.search(r"window\.__BIOLOGY_STANDALONE__=(\{.*?\});?\s*</script>", gen, re.S)
