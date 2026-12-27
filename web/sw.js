@@ -76,10 +76,26 @@ self.addEventListener("fetch", (event) => {
     return response;
   });
 
-  // AltStore metadata must stay fresh. App pages use stale-while-revalidate:
-  // open instantly from cache after the first visit, update in background.
-  if (isAltStoreSource) {
-    event.respondWith(networkFetch.catch(() => caches.match(req, { ignoreSearch: true })));
+  // AltStore metadata must stay fresh. HTML navigations are network-first
+  // (short timeout, cache fallback) so a published update shows on the
+  // first open instead of one open later; other assets stay
+  // stale-while-revalidate for instant repeat loads.
+  const isNavigation =
+    req.mode === "navigate" || url.pathname.endsWith(".html") || url.pathname.endsWith("/");
+  if (isAltStoreSource || isNavigation) {
+    const timed = Promise.race([
+      networkFetch,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("slow")), 3500)),
+    ]);
+    event.respondWith(
+      timed.catch(() =>
+        caches.match(req, { ignoreSearch: true }).then((cached) => {
+          if (cached) return cached;
+          if (req.mode === "navigate") return caches.match("./index.html");
+          return networkFetch;
+        })
+      )
+    );
     return;
   }
 

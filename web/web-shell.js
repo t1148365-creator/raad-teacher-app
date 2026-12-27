@@ -201,8 +201,20 @@
         window.location.hostname === "localhost" ||
         window.location.hostname === "127.0.0.1")
     ) {
+      var hadController = !!navigator.serviceWorker.controller;
+      var swReloaded = false;
+      navigator.serviceWorker.addEventListener("controllerchange", function () {
+        if (!hadController || swReloaded) return;
+        swReloaded = true;
+        window.location.reload();
+      });
       window.addEventListener("load", function () {
-        navigator.serviceWorker.register("./sw.js?v=__BUILD_ID__").catch(function () {});
+        navigator.serviceWorker
+          .register("./sw.js?v=__BUILD_ID__", { updateViaCache: "none" })
+          .then(function (reg) {
+            if (reg) reg.update().catch(function () {});
+          })
+          .catch(function () {});
       });
     }
   }

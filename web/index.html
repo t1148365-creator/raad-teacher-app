@@ -1303,10 +1303,25 @@
           window.location.hostname === "localhost" ||
           window.location.hostname === "127.0.0.1")
       ) {
+        var hadController = !!navigator.serviceWorker.controller;
+        var swReloaded = false;
+        navigator.serviceWorker.addEventListener("controllerchange", function () {
+          // A new build took over: reload once so this open shows it.
+          // Saved data (localStorage/IndexedDB) is untouched by reloads.
+          if (!hadController || swReloaded) return;
+          swReloaded = true;
+          window.location.reload();
+        });
         window.addEventListener("load", function () {
           navigator.serviceWorker
-            .register("./sw.js?v=__BUILD_ID__")
-            .then(function () {
+            .register("./sw.js?v=__BUILD_ID__", { updateViaCache: "none" })
+            .then(function (reg) {
+              if (reg) reg.update().catch(function () {});
+              document.addEventListener("visibilitychange", function () {
+                if (document.visibilityState === "visible" && reg) {
+                  reg.update().catch(function () {});
+                }
+              });
               return navigator.serviceWorker.ready;
             })
             .then(function () {
