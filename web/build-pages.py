@@ -88,9 +88,9 @@ def verify_programs(decoded: dict[str, str]) -> None:
     lp = decoded["lesson-plan"]
 
     check(
-        "sijilli 1.2.7, excel & 5MB guards",
-        "الإصدار 1.2.7" in sij
-        and 'content="1.2.7"' in sij
+        "sijilli 1.2.8, excel & 5MB guards",
+        "الإصدار 1.2.8" in sij
+        and 'content="1.2.8"' in sij
         and "btn-telegram-publish" in sij
         and "مشاركة (واتساب وغيره)" in sij
         and "remedial-alert" in sij
