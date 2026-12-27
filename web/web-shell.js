@@ -201,18 +201,19 @@
         window.location.hostname === "localhost" ||
         window.location.hostname === "127.0.0.1")
     ) {
-      var hadController = !!navigator.serviceWorker.controller;
-      var swReloaded = false;
-      navigator.serviceWorker.addEventListener("controllerchange", function () {
-        if (!hadController || swReloaded) return;
-        swReloaded = true;
-        window.location.reload();
-      });
+      // No reload on controllerchange: a new build shows on the next open
+      // instead of freezing the phone mid-use. Update checks are throttled
+      // to once per 15 minutes (shared with the home page).
       window.addEventListener("load", function () {
         navigator.serviceWorker
           .register("./sw.js?v=__BUILD_ID__", { updateViaCache: "none" })
           .then(function (reg) {
-            if (reg) reg.update().catch(function () {});
+            if (!reg) return;
+            var last = 0;
+            try { last = Number(localStorage.getItem("raad-sw-check") || 0); } catch (e) {}
+            if (Date.now() - last < 15 * 60 * 1000) return;
+            try { localStorage.setItem("raad-sw-check", String(Date.now())); } catch (e) {}
+            reg.update().catch(function () {});
           })
           .catch(function () {});
       });

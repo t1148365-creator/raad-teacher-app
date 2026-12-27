@@ -9,20 +9,21 @@ const CORE_ASSETS = [
   "./apple-touch-icon.png",
   "./fonts.css"
 ];
-// The three programs are precached too, so the whole suite works offline
-// after the first visit instead of only the pages already opened.
-const PROGRAM_ASSETS = [
-  "./sijilli.html",
-  "./generator.html",
-  "./lesson-plan.html"
-];
+// Light programs are precached so they work offline after the first visit.
+// generator.html is ~10.4MB raw / ~3.1MB gzipped (6003-question bank), so it
+// is NOT precached on every update: re-downloading it in the background on
+// each publish made the phone stutter. It is cached when first opened,
+// carried over across shell updates (see activate), and refreshed by a
+// light HEAD/ETag check from the home page when idle.
+const PROGRAM_ASSETS = ["./sijilli.html", "./lesson-plan.html"];
+const CARRY_OVER = ["./generator.html"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      // Cache each asset on its own: one missing/failed file (e.g. the large
-      // generator page) must not fail the whole precache like addAll would.
+      // Cache each asset on its own: one missing/failed file must not fail
+      // the whole precache like addAll would.
       .then((cache) =>
         Promise.all(
           CORE_ASSETS.concat(PROGRAM_ASSETS).map((url) =>
@@ -36,16 +37,24 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((k) => k.startsWith("raad-teacher-web-") && k !== CACHE_NAME)
-            .map((k) => caches.delete(k))
-        )
-      )
-      .then(() => self.clients.claim())
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const keys = await caches.keys();
+      for (const key of keys) {
+        if (!key.startsWith("raad-teacher-web-") || key === CACHE_NAME) continue;
+        const old = await caches.open(key);
+        // Carry the heavy generator page over so a shell-only update does
+        // not force a fresh ~3.1MB download before it can open instantly.
+        for (const url of CARRY_OVER) {
+          if (!(await cache.match(url))) {
+            const hit = await old.match(url);
+            if (hit) await cache.put(url, hit);
+          }
+        }
+        await caches.delete(key);
+      }
+      await self.clients.claim();
+    })()
   );
 });
 
@@ -65,47 +74,40 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   const isAltStoreSource = url.pathname.endsWith("/altstore-source.json");
-  const networkFetch = fetch(req).then((response) => {
-    if (response && response.ok && response.type === "basic") {
-      const copy = response.clone();
-      caches
-        .open(CACHE_NAME)
-        .then((cache) => cache.put(req, copy))
-        .catch(() => {});
-    }
-    return response;
-  });
+  const isGenerator = url.pathname.endsWith("/generator.html");
 
-  // AltStore metadata must stay fresh. HTML navigations are network-first
-  // (short timeout, cache fallback) so a published update shows on the
-  // first open instead of one open later; other assets stay
-  // stale-while-revalidate for instant repeat loads.
-  const isNavigation =
-    req.mode === "navigate" || url.pathname.endsWith(".html") || url.pathname.endsWith("/");
-  if (isAltStoreSource || isNavigation) {
-    const timed = Promise.race([
-      networkFetch,
-      new Promise((_, reject) => setTimeout(() => reject(new Error("slow")), 3500)),
-    ]);
+  const networkFetch = () =>
+    fetch(req).then((response) => {
+      if (response && response.ok && response.type === "basic") {
+        const copy = response.clone();
+        caches
+          .open(CACHE_NAME)
+          .then((cache) => cache.put(req, copy))
+          .catch(() => {});
+      }
+      return response;
+    });
+
+  // AltStore metadata is tiny and must stay fresh: network-first.
+  if (isAltStoreSource) {
     event.respondWith(
-      timed.catch(() =>
-        caches.match(req, { ignoreSearch: true }).then((cached) => {
-          if (cached) return cached;
-          if (req.mode === "navigate") return caches.match("./index.html");
-          return networkFetch;
-        })
-      )
+      networkFetch().catch(() => caches.match(req, { ignoreSearch: true }))
     );
     return;
   }
 
+  // Everything else is cache-first for an instant open (no waiting on the
+  // network, no 3.5s timeout hang). Light pages revalidate in the
+  // background so the next open is fresh; the heavy generator page is
+  // never re-downloaded just for opening it — the home page refreshes it
+  // when idle only if its ETag changed.
   event.respondWith(
     caches.match(req, { ignoreSearch: true }).then((cached) => {
       if (cached) {
-        event.waitUntil(networkFetch.catch(() => {}));
+        if (!isGenerator) event.waitUntil(networkFetch().catch(() => {}));
         return cached;
       }
-      return networkFetch.catch(async () => {
+      return networkFetch().catch(async () => {
         if (req.mode === "navigate") {
           const home = await caches.match("./index.html");
           if (home) return home;

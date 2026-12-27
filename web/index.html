@@ -1259,18 +1259,11 @@
       // Immediate touch feedback: the card reacts on pointerdown, before
       // navigation commits, and shows an opening state on click.
       document.querySelectorAll(".program-card").forEach(function (card) {
-        var prefetched = false;
-        function prefetch() {
-          if (prefetched) return;
-          prefetched = true;
-          var link = document.createElement("link");
-          link.rel = "prefetch";
-          link.href = card.href;
-          document.head.appendChild(link);
-        }
+        // No prefetch on pointerdown: pages open instantly from cache, and
+        // prefetching the ~3.1MB generator page next to the iframe load
+        // only doubled the download and made the phone stutter.
         card.addEventListener("pointerdown", function () {
           card.classList.add("is-pressed");
-          prefetch();
         }, { passive: true });
         ["pointerup", "pointercancel", "pointerleave"].forEach(function (name) {
           card.addEventListener(name, function () {
@@ -1304,24 +1297,66 @@
           window.location.hostname === "127.0.0.1")
       ) {
         var hadController = !!navigator.serviceWorker.controller;
-        var swReloaded = false;
         navigator.serviceWorker.addEventListener("controllerchange", function () {
-          // A new build took over: reload once so this open shows it.
-          // Saved data (localStorage/IndexedDB) is untouched by reloads.
-          if (!hadController || swReloaded) return;
-          swReloaded = true;
-          window.location.reload();
+          // A new build took over. Do NOT reload mid-use (that froze the
+          // phone); the update shows on the next open. Just say so.
+          if (!hadController) return;
+          if (swStatus) swStatus.textContent = "وصل تحديث — يظهر بالفتح الجاي";
         });
+        // Light update check, at most once per 15 minutes, so returning to
+        // the app never triggers a heavy background download storm.
+        function checkForUpdate(reg) {
+          if (!reg) return;
+          var last = 0;
+          try { last = Number(localStorage.getItem("raad-sw-check") || 0); } catch (e) {}
+          if (Date.now() - last < 15 * 60 * 1000) return;
+          try { localStorage.setItem("raad-sw-check", String(Date.now())); } catch (e) {}
+          reg.update().catch(function () {});
+        }
+        // The generator page (~3.1MB gzipped) is refreshed only when idle
+        // and only if its ETag actually changed; a HEAD request is bytes.
+        function refreshGeneratorWhenIdle() {
+          if (!navigator.onLine) return;
+          if (navigator.connection && navigator.connection.saveData) return;
+          var idle = window.requestIdleCallback || function (fn) { setTimeout(fn, 4000); };
+          idle(function () {
+            fetch("./generator.html", { method: "HEAD", cache: "no-store" })
+              .then(function (res) {
+                var etag = res.headers.get("etag") || res.headers.get("last-modified") || "";
+                if (!etag) return null;
+                var seen = "";
+                try { seen = localStorage.getItem("raad-generator-etag") || ""; } catch (e) {}
+                if (seen === etag) return null;
+                if (!seen) {
+                  // First check: the cached copy is current, just record
+                  // its fingerprint instead of downloading 3.1MB again.
+                  try { localStorage.setItem("raad-generator-etag", etag); } catch (e) {}
+                  return null;
+                }
+                return fetch("./generator.html", { cache: "no-store" }).then(function (full) {
+                  if (!full.ok) return null;
+                  return caches.open("raad-teacher-web-__BUILD_ID__").then(function (cache) {
+                    return cache.put("./generator.html", full).then(function () {
+                      try { localStorage.setItem("raad-generator-etag", etag); } catch (e) {}
+                      if (seen && swStatus) {
+                        swStatus.textContent = "وصل تحديث — يظهر بالفتح الجاي";
+                      }
+                    });
+                  });
+                });
+              })
+              .catch(function () {});
+          }, { timeout: 15000 });
+        }
         window.addEventListener("load", function () {
           navigator.serviceWorker
             .register("./sw.js?v=__BUILD_ID__", { updateViaCache: "none" })
             .then(function (reg) {
-              if (reg) reg.update().catch(function () {});
+              checkForUpdate(reg);
               document.addEventListener("visibilitychange", function () {
-                if (document.visibilityState === "visible" && reg) {
-                  reg.update().catch(function () {});
-                }
+                if (document.visibilityState === "visible") checkForUpdate(reg);
               });
+              refreshGeneratorWhenIdle();
               return navigator.serviceWorker.ready;
             })
             .then(function () {
