@@ -18,6 +18,7 @@ const CORE_ASSETS = [
 const PROGRAM_ASSETS = [
   "./sijilli.html",
   "./sijilli-app1-__BUILD_ID__.js",
+  "./sijilli-app2-__BUILD_ID__.js",
   "./lesson-plan.html",
   "./lesson-plan-app1-__BUILD_ID__.js",
   "./generator.html"
@@ -33,7 +34,10 @@ self.addEventListener("install", (event) => {
       .then((cache) =>
         Promise.all(
           CORE_ASSETS.concat(PROGRAM_ASSETS).map((url) =>
-            cache.add(url).catch(() => {})
+            // Retry once; a silently missing program script left a blank
+            // white page on the phone. If precaching still fails, install
+            // fails too and the previous complete version keeps serving.
+            cache.add(url).catch(() => cache.add(url))
           )
         )
       )

@@ -208,20 +208,46 @@ def split_heavy_program(html: str, program: str, build_id: str, out_dir: pathlib
     def extract_script(match: re.Match) -> str:
         nonlocal counter
         attrs, body = match.group(1), match.group(2)
-        if "src=" in attrs or len(body) < 20000:
+        if "src=" in attrs or not body.strip():
             return match.group(0)
+        # Extract EVERY inline script, not only heavy ones: a small inline
+        # script left behind runs during parsing, before the deferred
+        # heavy scripts it may depend on, which can blank the program.
+        # Deferred classic scripts and modules execute in document order.
         counter += 1
         if "__BIOLOGY_STANDALONE__" in body[:200]:
             name = f"{program}-bank-{build_id}.js"
         else:
             name = f"{program}-app{counter}-{build_id}.js"
         (out_dir / name).write_text(body, encoding="utf-8")
+        retry = " onerror=\"this.onerror=null;this.src=this.src+'?r=1'\""
         if 'type="module"' in attrs:
-            return f'<script type="module" crossorigin src="./{name}"></script>'
-        return f'<script defer src="./{name}"></script>'
+            return f'<script type="module" crossorigin src="./{name}"{retry}></script>'
+        return f'<script defer src="./{name}"{retry}></script>'
 
     html = re.sub(r"<script([^>]*)>(.*?)</script>", extract_script, html, flags=re.S)
-    print(f"PASS {program} heavy scripts split ({counter} files), shell {len(html):,} chars")
+    # Blank-page watchdog: if the app scripts failed to load/boot (mixed
+    # old/new cache on the phone), never leave a silent white page.
+    watchdog = (
+        "<script>(function(){setTimeout(function(){"
+        "var s=document.getElementById('splash');"
+        "var stuck=s&&!s.classList.contains('hide')&&getComputedStyle(s).display!=='none';"
+        "var empty=!document.body||document.body.innerText.trim().length<30;"
+        "if(!stuck&&!empty)return;"
+        "var d=document.createElement('div');"
+        "d.setAttribute('dir','rtl');"
+        "d.style.cssText='position:fixed;inset:0;z-index:99999;background:#fff;color:#123;"
+        "display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;"
+        "font-family:sans-serif;padding:24px;text-align:center';"
+        "d.innerHTML='<p style=\"font-size:18px;margin:0\">تعذّر تحميل البرنامج. تحقق من الإنترنت ثم أعد المحاولة.</p>'"
+        "+'<button style=\"font-size:17px;padding:12px 28px;border-radius:12px;border:0;"
+        "background:#0d6e63;color:#fff\" onclick=\"location.reload()\">إعادة التحميل</button>';"
+        "document.body.appendChild(d);"
+        "},9000);})();</script>"
+    )
+    if "</body>" in html:
+        html = html.replace("</body>", watchdog + "</body>", 1)
+    print(f"PASS {program} scripts split in order ({counter} files), shell {len(html):,} chars")
     return html
 
 
