@@ -104,7 +104,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     check("generator standalone bank present", m is not None)
     bank = json.loads(m.group(1))
     qs = bank["questions"]
-    check("generator question bank count", len(qs) == 5935, str(len(qs)))
+    check("generator question bank count", len(qs) == 6003, str(len(qs)))
     unsolved = sum(1 for x in qs if x.get("needsAnswer")) + sum(
         1 for x in qs if not str(x.get("a") or "").strip()
     )
@@ -116,7 +116,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     )
     check(
         "generator runtime & bridge markers",
-        "1.3.7" in gen
+        "1.3.8" in gen
         and "نوع خط الورقة وحجمه" in gen
         and "__raadFontBar" in gen
         and "__raadReceiveIntent" in gen
