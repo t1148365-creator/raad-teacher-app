@@ -19,7 +19,7 @@ PROGRAMS = ("sijilli", "generator", "lesson-plan")
 SECRET_RE = re.compile(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}")
 EXPECTED_BANK_QUESTIONS = 6012
 
-# Generator boot gate (web only, 1.3.16). The old shell loaded every chunk
+# Generator boot gate (web only, since 1.3.16; kept in 1.3.17). The old shell loaded every chunk
 # as a deferred script with an onerror "?r=1" retry: a retried bank chunk
 # could arrive AFTER the app chunk had already run and thrown
 # "bank not loaded", leaving the placeholder on screen forever, and the
@@ -290,7 +290,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     check(
         "index cards match program versions",
         '<span class="card-version">1.2.12</span>' in index_html
-        and '<span class="card-version">1.3.16</span>' in index_html
+        and '<span class="card-version">1.3.17</span>' in index_html
         and "6,012 سؤال" in index_html,
     )
 
@@ -328,26 +328,36 @@ def verify_programs(decoded: dict[str, str]) -> None:
         gen.count("data:image/jpeg;base64,") >= 44,
         f"jpegs={gen.count('data:image/jpeg;base64,')}",
     )
+    # 1.3.17: the answer-on-same-sheet mode was removed entirely by
+    # raad's decision and the generator is back to the pre-sheet system
+    # (identical to 1.3.10 modulo the version string), keeping the
+    # 1.3.16 boot gate, the 6012 bank, single-topic isolation and the
+    # old solutions flow. The checks below pin both halves: old-system
+    # markers present, sheet/Blood/Wasm markers absent. ("Blood" as a
+    # biology term inside bank questions is curriculum content, not
+    # the Blood language, and stays.)
     check(
-        "generator runtime & bridge markers",
-        "1.3.16" in gen
+        "generator 1.3.17 old system restored, answer sheet & Blood/Wasm removed",
+        "1.3.17" in gen
+        and "1.3.16" not in gen
         and "1.3.15" not in gen
-        and "1.3.14" not in gen
-        and "1.3.13" not in gen
-        and "ورقة أسئلة وجواب بنفس الورقة" in gen
-        and "إجابة بنفس الورقة" in gen
-        and "رجوع للأسئلة كاملة" in gen
-        and "__raadAnswerSheet" in gen
+        and "ورقة أسئلة وجواب" not in gen
+        and "إجابة بنفس الورقة" not in gen
+        and "رجوع للأسئلة كاملة" not in gen
+        and "__raadAnswerSheet" not in gen
+        and "BLOOD_FALLBACK" not in gen
+        and "WebAssembly" not in gen
+        and "معاينة الحلول" not in gen
+        and "تنزيل الحلول" not in gen
         and "__raadSimpleGen" not in gen
         and "توليد بسيط" not in gen
         and "raad-simple-gen" not in gen
         and "qrcode" not in gen
-        and "معاينة الحلول" in gen
-        and "تنزيل الحلول" in gen
-        and "نفس النمط فقط ومن نفس الفصل" in gen
-        and "BLOOD_FALLBACK" in gen
+        and "الدوران + الحلول" in gen
+        and "ولّد الدورين مع الحلول" in gen
         and "موضوع واحد فقط (عزل)" in gen
         and "singleTopics" in gen
+        and "حتى موضوع" in gen
         and "نوع خط الورقة وحجمه" in gen
         and "__raadFontBar" in gen
         and "__raadReceiveIntent" in gen
