@@ -1,7 +1,7 @@
 # Build status
 
-- Run: 52529921646
-- Commit: 50eef7dcc3712909230e2452c6a1ca25e68f5ac0
+- Run: 52586155889
+- Commit: 8333a73241643638eab2160a805fe94b86695b37
 - Job status: failure
 - Release published: skipped
 - AltStore size synced: skipped
