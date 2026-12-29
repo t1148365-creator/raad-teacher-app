@@ -19,7 +19,7 @@ PROGRAMS = ("sijilli", "generator", "lesson-plan")
 SECRET_RE = re.compile(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}")
 EXPECTED_BANK_QUESTIONS = 6012
 
-# Generator boot gate (web only, since 1.3.16; kept in 1.3.20). The old shell loaded every chunk
+# Generator boot gate (web only, since 1.3.16; kept in 1.3.21). The old shell loaded every chunk
 # as a deferred script with an onerror "?r=1" retry: a retried bank chunk
 # could arrive AFTER the app chunk had already run and thrown
 # "bank not loaded", leaving the placeholder on screen forever, and the
@@ -290,7 +290,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     check(
         "index cards match program versions",
         '<span class="card-version">1.2.12</span>' in index_html
-        and '<span class="card-version">1.3.20</span>' in index_html
+        and '<span class="card-version">1.3.21</span>' in index_html
         and "6,012 سؤال" in index_html,
     )
 
@@ -328,30 +328,38 @@ def verify_programs(decoded: dict[str, str]) -> None:
         gen.count("data:image/jpeg;base64,") >= 44,
         f"jpegs={gen.count('data:image/jpeg;base64,')}",
     )
-    # 1.3.20: raad approved all ten paper features on top of the
-    # 1.3.19 one-button answer-on-paper expansion, carefully and
-    # without touching generation, question pattern/order, or the old
-    # solutions button: per-question manual space, print expanded
-    # sheet alone + solutions correction sheet, numbered copies with
-    # sijilli names when available on the device, page-limit warning
-    # with suggested spacing, ruled/blank + line density, save sheet
-    # by name and restore, leave any branch, enlarge sheet font,
-    # shuffle the same questions (solutions follow), and a preview
-    # page before printing or sharing. Removed answer-sheet/Blood/
+    # 1.3.21: raad corrected the one button: it now converts the
+    # sheet to expanded QUESTIONS the student answers on the same
+    # sheet (blank ruled/white space under each branch only, never
+    # any solution on the sheet); the old answers/solutions button
+    # stays exactly as it was and alone shows solutions. The ten
+    # paper features stay as they fit a questions sheet, without
+    # touching generation or question pattern/order: per-question
+    # manual space, print the expanded questions sheet alone (no
+    # correction print in the paper panel/preview), numbered copies
+    # with sijilli names when available on the device, page-limit
+    # warning with suggested spacing, ruled/blank + line density,
+    # save sheet by name and restore, leave any branch, enlarge
+    # sheet font, shuffle the same questions, and a preview page
+    # before printing or sharing. Removed answer-sheet/Blood/
     # simple-gen modes stay removed.
     check(
-        "generator 1.3.20 answer-on-paper + ten paper features, generation & old solutions unchanged, removed modes absent",
-        "1.3.20" in gen
+        "generator 1.3.21 questions-on-paper blank space only (no solutions on sheet) + ten paper features, generation & old solutions unchanged, removed modes absent",
+        "1.3.21" in gen
+        and "1.3.20" not in gen
         and "1.3.19" not in gen
-        and "1.3.18" not in gen
-        and gen.count("تحويل إلى أجوبة بالورقة") == 1
+        and gen.count("تحويل إلى أسئلة بالورقة") == 1
+        and "تحويل إلى أجوبة بالورقة" not in gen
+        and "raad-aop-sol" not in gen
+        and "solutionHtml" not in gen
         and gen.count("إرجاع الورقة طبيعية") == 1
         and "__raadAnswerOnPaper" in gen
         and "raad-aop" in gen
         and "المزيد: طباعة ونسخ وحفظ" in gen
         and "معاينة قبل الطباعة أو المشاركة" in gen
-        and "طباعة ورقة الطالب" in gen
-        and "طباعة الحلول (تصحيح)" in gen
+        and "طباعة ورقة الأسئلة" in gen
+        and "طباعة الحلول (تصحيح)" not in gen
+        and "ورقة التصحيح" not in gen
         and "نسخ مرقمة" in gen
         and "sijilli-portable-v1" in gen
         and "حد الأوراق" in gen

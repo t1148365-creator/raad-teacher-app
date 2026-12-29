@@ -1,16 +1,18 @@
-/* RaadTeacher generator: أجوبة بالورقة + مميزات الورقة (1.3.20).
-   الأساس كما اعتمده raad سابقًا: زر واحد فوق الورقة يوسّع نفس
-   ورقة الأسئلة بنفس نمطها وترتيبها وترويستها، مكان جواب الطالب
-   مسطّر تحت كل فرع والحل كاملًا بمكانه، وزر يرجعها طبيعية، وزر
-   الحلول القديم والتوليد بلا أي تغيير.
-   مميزات 1.3.20 كلها على الورقة بعد التوليد ولا تمسّ التوليد:
-   مسافة يدوية لكل سؤال، طباعة الورقة المتوسعة وحدها وطباعة
-   الحلول ورقة تصحيح، نسخ مرقمة والاسم من سجلّي إن توفر على
-   الجهاز، تنبيه حد الأوراق واقتراح مسافة، خطوط مسطرة/بيضاء
-   وكثافتها، حفظ الورقة باسم واسترجاعها، ترك أي فرع، تكبير خط
-   الورقة، خلط ترتيب نفس الأسئلة والحلول تتبعها، ومعاينة قبل
-   الطباعة أو المشاركة. الأسئلة والحلول من مسودة المولّد الحالية
-   (window.__raadExamDraft) نفسها. */
+/* RaadTeacher generator: أسئلة بالورقة + مميزات الورقة (1.3.21).
+   طلب raad: الزر يحوّل الورقة إلى أسئلة متوسعة يجاوب الطالب
+   بنفس الورقة: نفس نمطها وترتيبها وترويستها ومساحة جواب فارغة
+   (مسطرة أو بيضاء) تحت كل فرع فقط، بلا أي حل ظاهر بالورقة أبدًا،
+   وزر يرجعها طبيعية. زر الأجوبة/الحلول القديم يبقى نفسه تمامًا
+   وهو وحده يعرض الحلول، والتوليد بلا أي تغيير.
+   مميزات الورقة العشر بما يناسب ورقة الأسئلة، كلها بعد التوليد
+   ولا تمسّ التوليد: مسافة يدوية لكل سؤال، طباعة ورقة الأسئلة
+   المتوسعة وحدها، نسخ مرقمة والاسم من سجلّي إن توفر على الجهاز،
+   تنبيه حد الأوراق واقتراح مسافة، خطوط مسطرة/بيضاء وكثافتها،
+   حفظ الورقة باسم واسترجاعها، ترك أي فرع، تكبير خط الورقة،
+   خلط ترتيب نفس الأسئلة، ومعاينة قبل الطباعة أو المشاركة.
+   الأسئلة من مسودة المولّد الحالية (window.__raadExamDraft)
+   نفسها، وحجم المساحة الفارغة يُقدَّر داخليًا فقط ولا يُكتب
+   أي حل في الورقة. */
 (function () {
   "use strict";
   if (window.__raadAnswerOnPaper) return;
@@ -61,9 +63,6 @@
     ".raad-aop-warn{font-weight:800;color:#b3261e}",
     ".raad-aop{margin:4px 0 8px;padding:2px 6px 6px;border:1px dashed #9db8b2;border-radius:6px;text-indent:0;white-space:pre-wrap;overflow-wrap:anywhere;break-inside:avoid;page-break-inside:avoid}",
     ".raad-aop.ruled{background-image:repeating-linear-gradient(to bottom,transparent 0,transparent calc(var(--aop-line) - 1px),rgba(13,110,99,.28) calc(var(--aop-line) - 1px),rgba(13,110,99,.28) var(--aop-line))}",
-    ".raad-aop .raad-aop-sol{line-height:var(--aop-line)}",
-    ".raad-aop img{display:block;margin:4px auto;max-width:84mm;max-height:74mm;object-fit:contain;filter:grayscale(1) contrast(1.05);border:1px solid #000;padding:2px;box-sizing:border-box;background:#fff}",
-    ".raad-aop .raad-aop-lbl{display:inline-block;border:1px solid #000;border-radius:999px;padding:0 7px;margin:1px 0 1px 4px;line-height:1.5;background:#fff}",
     ".raad-aop-ctl{display:flex;gap:4px;align-items:center;margin:0 0 2px;font-family:Tahoma,system-ui,sans-serif}",
     ".raad-aop-ctl button{border:1.5px solid #0d6e63;background:#fff;color:#0d6e63;border-radius:999px;min-width:34px;min-height:30px;font-size:14px;font-weight:800;cursor:pointer;padding:2px 9px}",
     ".raad-aop-left-note{font-weight:800;color:#666;margin:2px 0 6px}",
@@ -72,7 +71,6 @@
     ".raad-aop-preview .pv-bar{position:sticky;top:0;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;background:#fff;border:1.5px solid #0d6e63;border-radius:12px;padding:8px;margin:0 auto 10px;max-width:820px}",
     ".raad-aop-preview .pv-bar button{border:0;border-radius:999px;padding:9px 18px;font-size:14px;font-weight:800;cursor:pointer;background:#0d6e63;color:#fff;min-height:40px}",
     ".raad-aop-preview .pv-sheet{margin:0 auto 14px;box-shadow:0 2px 14px rgba(0,0,0,.25)}",
-    ".raad-aop-student .raad-aop-sol{visibility:hidden}",
     "@media print{.raad-aop-bar,.raad-aop-ctl{display:none!important}.sheet-page.raad-aop-on{height:auto!important;overflow:visible!important}.raad-aop-preview{position:static;overflow:visible;padding:0;background:#fff}.raad-aop-preview .pv-bar{display:none!important}.raad-aop-preview .pv-sheet{box-shadow:none;margin:0}}"
   ].join("\n");
   document.head.appendChild(style);
@@ -81,12 +79,6 @@
     return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
     });
-  }
-  function textHtml(s) {
-    if (window.__raadItemHtml) {
-      try { return window.__raadItemHtml(String(s || ""), esc); } catch (e) {}
-    }
-    return esc(s);
   }
   function readDraft() {
     if (window.__raadExamDraft && window.__raadExamDraft.draft) return window.__raadExamDraft.draft;
@@ -129,40 +121,6 @@
 
   function isDrawing(item, group) {
     return (group && group.kind === "رسم") || String(item.type || "").indexOf("رسم") !== -1;
-  }
-  function imageSrc(item) {
-    if (item.imageUrl) return item.imageUrl;
-    if (item.image) return "./assets/gen-" + item.image + ".jpg";
-    return "";
-  }
-  function solutionHtml(item, group) {
-    var a = String(item.a || "").trim();
-    var note = String(item.drawingNote || "").trim();
-    var parts = (item.answerParts || []).filter(function (p) { return p && String(p.text || "").trim(); });
-    if (isDrawing(item, group)) {
-      var src = imageSrc(item);
-      var labels = a || note;
-      var html = "";
-      if (src) html += '<img src="' + esc(src) + '" alt="رسم مع التأشير" onerror="this.remove()">';
-      if (labels) {
-        html += "<div><b>التأشيرات:</b> " + labels.split(/[،؛\n]/).map(function (s) { return s.trim(); })
-          .filter(Boolean).map(function (s, i) {
-            return '<span class="raad-aop-lbl"><b>' + (i + 1) + "-</b> " + esc(s.replace(/^\d+\s*[-.)]\s*/, "")) + "</span>";
-          }).join(" ") + "</div>";
-      }
-      if (a && note && note !== a && note.indexOf(a) === -1 && a.indexOf(note) === -1) {
-        html += "<div>" + textHtml(note) + "</div>";
-      }
-      return html || "<div><b>يحتاج حلًا</b></div>";
-    }
-    if (parts.length > 1) {
-      return "<div><b>الجواب:</b> " + parts.map(function (p) {
-        return textHtml(String(p.text).trim()) + " <b>(" + esc(p.marks != null ? p.marks : 0) + ")</b>";
-      }).join("؛ ") + "</div>";
-    }
-    var sol = a || note;
-    if (!sol) return "<div><b>يحتاج حلًا</b></div>";
-    return "<div><b>الجواب:</b> " + textHtml(sol) + "</div>";
   }
   function estimateLines(item, group, fullWidth) {
     var len = String(item.a || item.drawingNote || "").length;
@@ -282,14 +240,10 @@
       var block = document.createElement("div");
       block.className = "raad-aop" + (state.ruled ? " ruled" : "");
       block.setAttribute("dir", "rtl");
+      block.setAttribute("aria-label", "مساحة جواب الطالب");
       block.style.minHeight = (estimateLines(item, group, fullWidth) * state.density) + "px";
       if (withControls) block.appendChild(ctlRow(item, group, branch));
-      var sol = document.createElement("div");
-      sol.className = "raad-aop-sol";
-      sol.innerHTML = solutionHtml(item, group);
-      block.appendChild(sol);
-      var img = block.querySelector("img");
-      if (img) img.addEventListener("load", function () { if (on) adjustWrapHeight(sheet); });
+      // مساحة فارغة فقط: لا حل ولا رسم حل ولا تأشيرات بالورقة أبدًا.
       cell.appendChild(block);
       placed++;
     }
@@ -323,7 +277,7 @@
       total += apply(sheets[i], model, !inPrint);
     }
     if (savedTitle === null) savedTitle = document.title;
-    document.title = "أجوبة بالورقة";
+    document.title = "أسئلة بالورقة";
     updatePageInfo();
     return total;
   }
@@ -352,7 +306,7 @@
     var sheet = previewSheet();
     if (!sheet) return 0;
     var h = sheet.offsetHeight;
-    if (!h) { // بلا تخطيط مقاس: تقدير من مجموع مساحات الأجوبة
+    if (!h) { // بلا تخطيط مقاس: تقدير من مجموع مساحات الجواب الفارغة
       h = 220;
       var blocks = sheet.querySelectorAll(".raad-aop");
       for (var i = 0; i < blocks.length; i++) h += parseInt(blocks[i].style.minHeight, 10) || 0;
@@ -377,7 +331,7 @@
       return names.length ? names : null;
     } catch (e) { return null; }
   }
-  function expandedClone(studentBlank, copyNo, studentName) {
+  function expandedClone(copyNo, studentName) {
     var sheet = previewSheet();
     if (!sheet) return null;
     var clone = sheet.cloneNode(true);
@@ -389,7 +343,6 @@
     clone.style.margin = "0 auto 14px";
     var ctls = clone.querySelectorAll(".raad-aop-ctl,.no-print");
     for (var i = 0; i < ctls.length; i++) ctls[i].remove();
-    if (studentBlank) clone.classList.add("raad-aop-student");
     if (copyNo) {
       var head = document.createElement("div");
       head.className = "raad-aop-copy-head";
@@ -437,7 +390,7 @@
   }
   function shareSheet() {
     var text = sheetText();
-    var title = "أسئلة الأحياء — أجوبة بالورقة";
+    var title = "أسئلة الأحياء — أسئلة بالورقة";
     if (navigator.share) {
       return navigator.share({ title: title, text: text }).then(function () {
         msg("تمت المشاركة ✓ (نص الأسئلة؛ للملف: تحميل PDF ثم إرفاقه)");
@@ -474,7 +427,7 @@
     var models = draft.models.slice();
     models[idx] = Object.assign({}, model, { groups: groups });
     host.setDraft(Object.assign({}, draft, { models: models }));
-    msg(restore ? "رجع الترتيب الأصلي" : "خُلط ترتيب نفس الأسئلة والحلول تتبعها");
+    msg(restore ? "رجع الترتيب الأصلي" : "خُلط ترتيب نفس الأسئلة");
     setTimeout(refresh, 250);
   }
   function savedSheets() {
@@ -525,19 +478,16 @@
       bar.appendChild(b);
       return b;
     }
-    pvBtn("طباعة ورقة الطالب", function () {
-      var c = expandedClone(true); if (c) printClones([c], "ورقة الطالب");
-    });
-    pvBtn("طباعة الحلول (تصحيح)", function () {
-      var c = expandedClone(false); if (c) printClones([c], "ورقة التصحيح");
+    pvBtn("طباعة ورقة الأسئلة", function () {
+      var c = expandedClone(); if (c) printClones([c], "ورقة الأسئلة");
     });
     pvBtn("تحميل PDF", function () {
-      var c = expandedClone(true); if (c) printClones([c], "ورقة الطالب");
+      var c = expandedClone(); if (c) printClones([c], "ورقة الأسئلة");
     });
     pvBtn("مشاركة", shareSheet);
     pvBtn("إغلاق ورجوع للتعديل", function () { pv.remove(); });
     pv.appendChild(bar);
-    var clone = expandedClone(false);
+    var clone = expandedClone();
     if (clone) pv.appendChild(clone);
     document.body.appendChild(pv);
     pv.scrollTop = 0;
@@ -568,7 +518,7 @@
   }
   function setLabel() {
     if (!btn || Date.now() < flashUntil) return;
-    btn.textContent = on ? "إرجاع الورقة طبيعية" : "تحويل إلى أجوبة بالورقة";
+    btn.textContent = on ? "إرجاع الورقة طبيعية" : "تحويل إلى أسئلة بالورقة";
     btn.classList.toggle("raad-aop-off", on);
     btn.setAttribute("aria-pressed", on ? "true" : "false");
   }
@@ -603,14 +553,11 @@
     panel.setAttribute("dir", "rtl");
     var r1 = el("div", "row");
     r1.appendChild(pBtn("معاينة قبل الطباعة أو المشاركة", openPreview));
-    r1.appendChild(pBtn("طباعة ورقة الطالب", function () {
-      var c = expandedClone(true); if (c) printClones([c], "ورقة الطالب");
-    }));
-    r1.appendChild(pBtn("طباعة الحلول (تصحيح)", function () {
-      var c = expandedClone(false); if (c) printClones([c], "ورقة التصحيح");
+    r1.appendChild(pBtn("طباعة ورقة الأسئلة", function () {
+      var c = expandedClone(); if (c) printClones([c], "ورقة الأسئلة");
     }));
     r1.appendChild(pBtn("تحميل PDF", function () {
-      var c = expandedClone(true); if (c) printClones([c], "ورقة الطالب");
+      var c = expandedClone(); if (c) printClones([c], "ورقة الأسئلة");
     }));
     r1.appendChild(pBtn("مشاركة", shareSheet));
     panel.appendChild(r1);
@@ -667,7 +614,7 @@
       var names = sijilliNames();
       var clones = [];
       for (var i = 1; i <= state.copies; i++) {
-        var c = expandedClone(true, i, names && names[i - 1]);
+        var c = expandedClone(i, names && names[i - 1]);
         if (c) clones.push(c);
       }
       if (clones.length) {
