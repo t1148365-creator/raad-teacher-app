@@ -40,7 +40,28 @@
   };
   var SEL_KEY = "raad-simple-gen-v1";
   var state = { grade:6, preset:"system", questions:6, required:5, branches:2, total:100,
-                chapters:[], types:{}, topicMode:"all", topic:"" };
+                chapters:[], types:{}, topicMode:"all", topic:"",
+                difficulty:"all", balance:true, avoidRepeat:true, section:"" };
+  var HISTORY_KEY="raad-simple-gen-history-v1", SAVED_KEY="raad-simple-gen-saved-v1";
+  function historyIds(){
+    try{var h=JSON.parse(localStorage.getItem(HISTORY_KEY)||"{}");
+      return Array.isArray(h[state.grade])?h[state.grade]:[];}catch(e){return [];}
+  }
+  function recordHistory(ids){
+    try{var h=JSON.parse(localStorage.getItem(HISTORY_KEY)||"{}");
+      var cur=Array.isArray(h[state.grade])?h[state.grade]:[];
+      ids.forEach(function(id){if(cur.indexOf(id)<0)cur.push(id);});
+      h[state.grade]=cur.slice(-3000);
+      localStorage.setItem(HISTORY_KEY,JSON.stringify(h));}catch(e){}
+  }
+  /* صعوبة تقريبية فقط: البنك كله موسوم «متوسط» رسميًا، فالتقدير من تكرار
+     السؤال وزاريًا وطول حله، ويُعرض موسومًا تقريبيًا لا تصنيفًا رسميًا */
+  function difficultyOf(q){
+    var f=q.freq||1,len=String(q.a||"").length;
+    if(f>=3||len<110)return "easy";
+    if(f<=1&&len>340)return "hard";
+    return "medium";
+  }
   var generated = null; // آخر امتحان مولّد هنا {draft} — قبله الورقة فارغة
 
   function esc(s){return String(s==null?"":s).replace(/[&<>\"']/g,function(c){
@@ -64,8 +85,11 @@
   function poolFor(type){
     var topics = topicsOf(state.grade,state.chapters);
     var types = TYPE_ALIASES[type]||[type];
+    var seen=state.avoidRepeat?historyIds():[];
     return bank().filter(function(q){
       if(!usable(q)||q.grade!==state.grade||types.indexOf(q.type)<0) return false;
+      if(seen.indexOf(q.id)>=0) return false;
+      if(state.difficulty!=="all"&&difficultyOf(q)!==state.difficulty) return false;
       if(state.chapters.indexOf(q.chapter)<0) return false;
       if(state.topicMode==="one"&&state.topic&&q.topic!==state.topic) return false;
       if(state.topicMode==="until"&&state.topic){
@@ -87,6 +111,10 @@
       if(used[q.id])return;
       (byCh[q.chapter]=byCh[q.chapter]||[]).push(q);
     });
+    if(!state.balance){
+      var flat=[];Object.keys(byCh).forEach(function(c){flat=flat.concat(byCh[c]);});
+      return shuffle(flat).slice(0,count).map(function(q){used[q.id]=1;return q;});
+    }
     var chs=state.chapters.filter(function(c){return byCh[c]&&byCh[c].length;});
     var out=[],round=0;
     while(out.length<count&&chs.length){
@@ -221,6 +249,7 @@
     var topics=topicsOf(state.grade,state.chapters);
     return shuffle(bank().filter(function(q){
       if(!usable(q)||q.grade!==state.grade||usedIds[q.id])return false;
+      if(state.avoidRepeat&&historyIds().indexOf(q.id)>=0)return false;
       if(aliasGroup?aliasGroup.indexOf(q.type)<0:q.type!==item.type)return false;
       if(state.chapters.indexOf(q.chapter)<0)return false;
       if(state.topicMode==="one"&&state.topic&&q.topic!==state.topic)return false;
@@ -272,6 +301,45 @@
     state.required=p.required;state.branches=p.branches;state.total=p.total;
     state.types=JSON.parse(JSON.stringify(p.types));
   }
+  function shortageHTML(){
+    var warns=[];
+    KINDS.forEach(function(k){
+      var want=state.types[k.kind]||0;if(!want)return;
+      var avail=poolFor(k.type).length;
+      if(avail<want)warns.push(k.kind+": مطلوب "+want+" والمتاح "+avail);
+    });
+    state.chapters.forEach(function(c){
+      var n=bank().filter(function(q){return usable(q)&&q.grade===state.grade&&q.chapter===c;}).length;
+      if(!n)warns.push("فصل «"+c+"» لا أسئلة متاحة له بهذا الاختيار");
+    });
+    if(!warns.length)return "";
+    return '<p class="rsg-note rsg-err">تنبيه نقص قبل التوليد: '+esc(warns.join("؛ "))+
+      ". وسّع الفصول أو قلّل العدد أو أوقف منع التكرار.</p>";
+  }
+  function savedExams(){
+    try{var a=JSON.parse(localStorage.getItem(SAVED_KEY)||"[]");return Array.isArray(a)?a:[];}
+    catch(e){return [];}
+  }
+  function sijilliNames(){
+    /* قراءة فقط من بيانات سجلّي على نفس الجهاز/الأصل إن وجدت، بلا أي تعديل */
+    try{
+      var raw=localStorage.getItem("sijilli-portable-v1");if(!raw)return [];
+      var data=JSON.parse(raw),found=null;
+      (function walk(x,depth){
+        if(found||depth>5||!x||typeof x!=="object")return;
+        if(x.classes&&typeof x.classes==="object"&&Array.isArray(x.classes[GRADE_LABEL[state.grade]])){
+          found=x.classes[GRADE_LABEL[state.grade]];return;}
+        Object.keys(x).forEach(function(k){walk(x[k],depth+1);});
+      })(data,0);
+      if(!found)return [];
+      return found.map(function(st){return st&&typeof st.name==="string"?st.name.trim():"";})
+        .filter(Boolean);
+    }catch(e){return [];}
+  }
+  function hashCode(str){
+    var h=0;for(var i=0;i<str.length;i++){h=((h<<5)-h+str.charCodeAt(i))|0;}
+    return "h"+(h>>>0).toString(36)+":"+str.length;
+  }
   function render(){
     var body=$("rsgBody");if(!body)return;
     var chs=chaptersOf(state.grade);
@@ -317,7 +385,15 @@
           ' <button data-rsg-type-dec="'+k.kind+'" aria-label="إنقاص">−</button><b>'+n+"</b>"+
           '<button data-rsg-type-inc="'+k.kind+'" aria-label="زيادة">+</button>'+
           '<small class="rsg-note">متاح '+avail+"</small></span>";
-      }).join("")+"</div></div>";
+      }).join("")+"</div>"+
+      '<div class="rsg-row"><span>الصعوبة (تقريبية):</span>'+
+      [["all","الكل"],["easy","سهل"],["medium","متوسط"],["hard","صعب"]].map(function(d){
+        return '<button class="rsg-chip'+(state.difficulty===d[0]?" rsg-on":"")+'" data-rsg-diff="'+d[0]+'">'+d[1]+"</button>";
+      }).join("")+"</div>"+
+      '<p class="rsg-note">البنك كله موسوم «متوسط» رسميًا؛ السهل/الصعب تقدير من تكرار السؤال وطول حله.</p>'+
+      '<div class="rsg-row"><label><input type="checkbox" id="rsgBalance"'+(state.balance?" checked":"")+'> توازن الفصول تلقائيًا</label>'+
+      '<label><input type="checkbox" id="rsgAvoid"'+(state.avoidRepeat?" checked":"")+'> منع تكرار أسئلة امتحانات سابقة</label></div>'+
+      shortageHTML()+"</div>";
 
     html+='<div class="rsg-row"><button class="rsg-btn rsg-main" id="rsgGenerate" style="font-size:16px">ولّد الأسئلة</button>'+
       (generated?'<button class="rsg-btn" id="rsgAgain">توليد آخر</button>':"")+"</div>"+
@@ -330,6 +406,10 @@
       var points=0;groups.forEach(function(g){g.branches.forEach(function(b){points+=b.presented;});});
       html+='<p class="rsg-note">وُلّدت '+groups.length+' أسئلة يُجاب عن '+Math.min(state.required,groups.length)+
         ' (نقاطها المعروضة '+points+' نقطة، لا '+points+' سؤالًا). اضغط أي نقطة لتغييرها ببديل من نفس نمطها وفصولها الداخلة، أكثر من مرة وأكثر من سؤال. الحلول جاهزة: «معاينة الحلول» و«تنزيل الحلول» بالأعلى.</p>';
+      var dist={};groups.forEach(function(g){g.branches.forEach(function(b){
+        b.items.forEach(function(it){dist[it.chapter]=(dist[it.chapter]||0)+1;});});});
+      html+='<p class="rsg-note">توزيع النقاط على الفصول: '+
+        Object.keys(dist).map(function(c){return esc(c)+" "+dist[c];}).join(" · ")+"</p>";
       groups.forEach(function(g,gi){
         html+='<div class="rsg-q"><h4>س'+(gi+1)+"</h4>";
         g.branches.forEach(function(b,bi){
@@ -344,6 +424,25 @@
         html+="</div>";
       });
     }
+    var saved=savedExams(),names=sijilliNames();
+    html+='<div class="rsg-card"><h3>حفظ ونسخ</h3>'+
+      '<div class="rsg-row"><input type="text" id="rsgSaveName" placeholder="اسم الامتحان للحفظ" style="min-height:44px;padding:6px;border:1px solid #b9c8bf;border-radius:8px;font-family:inherit;flex:1">'+
+      '<button class="rsg-btn" id="rsgSaveExam">حفظ الامتحان باسم</button></div>'+
+      (saved.length?'<div class="rsg-row">'+saved.map(function(sv,i){
+        return '<span class="rsg-type">'+esc(sv.name)+
+          ' <button class="rsg-btn" data-rsg-restore="'+i+'">استرجاع</button>'+
+          ' <button class="rsg-btn" data-rsg-del-saved="'+i+'">حذف</button></span>';
+      }).join("")+"</div>":'<p class="rsg-note">لا امتحانات محفوظة بعد.</p>')+
+      '<div class="rsg-row"><input type="text" id="rsgSection" placeholder="شعبة ثانية (مثال: ب)" value="'+esc(state.section)+'" style="min-height:44px;padding:6px;border:1px solid #b9c8bf;border-radius:8px;font-family:inherit">'+
+      '<button class="rsg-btn" id="rsgCopySection">نسخ لشعبة ثانية بتوليد جديد</button></div>'+
+      '<div class="rsg-row"><label>عدد النسخ <input type="number" id="rsgCopies" min="1" max="60" value="'+(names.length||1)+'" style="width:72px;min-height:44px"></label>'+
+      '<label><input type="checkbox" id="rsgUseNames"'+(names.length?" checked":" disabled")+'> أسماء الطلاب من سجلّي ('+names.length+')</label>'+
+      '<button class="rsg-btn" id="rsgPrintCopies">طباعة نسخ مرقمة</button></div>'+
+      (names.length?'<p class="rsg-note">الأسماء تُقرأ من سجلّي على هذا الجهاز فقط ولا تُعدَّل.</p>'
+        :'<p class="rsg-note">أسماء سجلّي غير متاحة هنا (بياناته على أصل آخر)، فالنسخ مرقمة وبها سطر اسم فارغ.</p>')+
+      '<div class="rsg-row"><button class="rsg-btn" id="rsgQrBtn">QR الحلول للمصحح فقط</button>'+
+      '<span class="rsg-note">يُطبع على الورقة، ويفتح الحلول برمزك وعلى جهازك فقط.</span></div>'+
+      "</div>";
     body.innerHTML=html;
     wire();
   }
@@ -355,6 +454,10 @@
     var res=buildExam();
     if(res.error){$("rsgErr").textContent=res.error;return;}
     generated=res;
+    var newIds=[];res.draft.models[0].groups.forEach(function(g){
+      g.branches.forEach(function(b){b.items.forEach(function(it){newIds.push(it.bankId);});});});
+    recordHistory(newIds);
+    if(state.section)res.draft.title+=" — شعبة "+state.section;
     saveSelection();
     if(window.__raadExamDraft&&window.__raadExamDraft.setDraft)
       window.__raadExamDraft.setDraft(res.draft);
@@ -422,6 +525,89 @@
     $("rsgErr").textContent="ولّد الأسئلة أولًا — الحلول تجهز معها مباشرة.";
     return false;
   }
+  function printCopies(){
+    if(!needGenerated())return;
+    var count=Math.min(60,Math.max(1,+$("rsgCopies").value||1));
+    var names=($("rsgUseNames")&&$("rsgUseNames").checked)?sijilliNames():[];
+    var groups=generated.draft.models[0].groups;
+    var out='<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">'+
+      "<title>نسخ مرقمة — "+esc(generated.draft.title)+"</title><style>"+
+      "body{font-family:Tahoma,Arial,sans-serif;line-height:1.9;margin:0;color:#111}"+
+      ".copy{padding:18mm 14mm;page-break-after:always}.copy:last-child{page-break-after:auto}"+
+      "h1{font-size:18px;margin:0 0 4px}h2{font-size:15px;margin:14px 0 2px}"+
+      "h3{font-size:14px;color:#14654f;margin:10px 0 2px}.line{border-bottom:1px solid #bbb;height:26px}"+
+      ".head{display:flex;justify-content:space-between;border-bottom:2px solid #14654f;padding-bottom:6px}"+
+      "</style></head><body>";
+    for(var c=0;c<count;c++){
+      out+='<div class="copy"><div class="head"><b>'+esc(generated.draft.title)+"</b>"+
+        "<span>نسخة رقم "+(c+1)+"</span></div>"+
+        "<p>الاسم: <b>"+esc(names[c]||"........................")+"</b>"+
+        " &nbsp; الصف: "+GRADE_LABEL[state.grade]+" &nbsp; الدرجة: "+state.total+"</p>";
+      groups.forEach(function(g,gi){
+        out+="<h2>س"+(gi+1)+"</h2>";
+        g.branches.forEach(function(b,bi){
+          out+="<h3>"+"أ ب ج".split(" ")[bi]+" — "+esc(b.instruction)+"</h3>";
+          shuffle(b.items).forEach(function(it,ii){
+            out+="<div>"+(ii+1)+". "+esc(it.q)+"</div>"+
+              '<div class="line"></div><div class="line"></div>';
+          });
+        });
+      });
+      out+="</div>";
+    }
+    out+="</body></html>";
+    var w=window.open("","_blank");
+    if(w){w.document.write(out);w.document.close();w.focus();setTimeout(function(){w.print();},400);}
+    else alert("المتصفح منع نافذة الطباعة؛ اسمح بالنوافذ المنبثقة ثم أعد المحاولة.");
+  }
+  function showSolutionsQR(){
+    if(!needGenerated())return;
+    var code=window.prompt("عيّن رمزًا لفتح الحلول (للمصحح فقط):","");
+    if(!code)return;
+    try{
+      localStorage.setItem("raad-simple-gen-solutions-v1",JSON.stringify({
+        hash:hashCode(code),title:generated.draft.title,grade:state.grade,
+        total:state.total,draft:generated.draft,ts:Date.now()}));
+    }catch(e){alert("تعذر حفظ الحلول على هذا الجهاز.");return;}
+    var url=location.href.split("#")[0]+"#rsg-solutions";
+    var qrHtml="";
+    try{
+      var qr=qrcode(0,"M");qr.addData(url);qr.make();
+      qrHtml=qr.createSvgTag({cellSize:6,margin:8,scalable:true});
+    }catch(e){qrHtml="<p>"+esc(url)+"</p>";}
+    $("rsgAltBox").innerHTML="<h2>QR الحلول للمصحح فقط</h2>"+
+      '<div style="text-align:center;max-width:320px;margin:0 auto">'+qrHtml+"</div>"+
+      '<p class="rsg-note">اطبعه على ورقتك. يفتح الحلول برمزك وعلى جهازك الذي ولّدت منه فقط؛ '+
+      "الطالب بهاتفه لا يجد الحلول ولا يعرف الرمز. حدّه بصراحة: من يملك جهازك ورمزك يقدر يفتحها، "+
+      "فلا حماية كاملة بلا خادم.</p>"+
+      '<button class="rsg-btn" id="rsgQrPrint">طباعة QR</button> '+
+      '<button class="rsg-btn" id="rsgAltClose">إغلاق</button>';
+    $("rsgAltModal").classList.add("rsg-open");
+    $("rsgAltClose").onclick=function(){$("rsgAltModal").classList.remove("rsg-open");};
+    $("rsgQrPrint").onclick=function(){
+      var w=window.open("","_blank");
+      if(w){w.document.write('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">'+
+        "<title>QR الحلول</title></head><body style='text-align:center;font-family:Tahoma'>"+
+        "<h2>حلول المصحح — "+esc(generated.draft.title)+"</h2>"+qrHtml+"</body></html>");
+        w.document.close();w.focus();setTimeout(function(){w.print();},400);}
+    };
+  }
+  function openSolutionsFromQR(){
+    if(location.hash!=="#rsg-solutions")return;
+    var saved=null;
+    try{saved=JSON.parse(localStorage.getItem("raad-simple-gen-solutions-v1")||"null");}catch(e){}
+    if(!saved||!saved.draft){
+      alert("الحلول غير موجودة على هذا الجهاز. تُفتح على جهاز المصحح الذي ولّد الامتحان فقط.");
+      return;
+    }
+    var code=window.prompt("رمز المصحح لفتح الحلول:","");
+    if(!code||hashCode(code)!==saved.hash){alert("الرمز غير صحيح.");return;}
+    generated={draft:saved.draft,short:[]};state.grade=saved.grade||state.grade;
+    state.total=saved.total||state.total;
+    var w=window.open("","_blank");
+    if(w){w.document.write(solutionsHTML());w.document.close();}
+    else alert("المتصفح منع نافذة الحلول.");
+  }
   function wire(){
     document.querySelectorAll("[data-rsg-grade]").forEach(function(b){
       b.onclick=function(){state.grade=+b.dataset.rsgGrade;state.chapters=chaptersOf(state.grade);state.topic="";render();};
@@ -448,6 +634,48 @@
     [["rsgQuestions","questions"],["rsgRequired","required"],["rsgBranches","branches"],["rsgTotal","total"]]
     .forEach(function(pair){var el=$(pair[0]);if(el)el.addEventListener("input",function(){
       var v=+el.value;if(v>0)state[pair[1]]=v;});});
+    document.querySelectorAll("[data-rsg-diff]").forEach(function(b){
+      b.onclick=function(){state.difficulty=b.dataset.rsgDiff;render();};
+    });
+    if($("rsgBalance"))$("rsgBalance").onchange=function(){state.balance=this.checked;render();};
+    if($("rsgAvoid"))$("rsgAvoid").onchange=function(){state.avoidRepeat=this.checked;render();};
+    if($("rsgSaveExam"))$("rsgSaveExam").onclick=function(){
+      if(!needGenerated())return;
+      var name=($("rsgSaveName").value||"").trim()||
+        (PRESETS[state.preset].label+" "+GRADE_LABEL[state.grade]+" "+new Date().toLocaleDateString("ar-IQ"));
+      var saved=savedExams().filter(function(sv){return sv.name!==name;});
+      saved.push({name:name,ts:Date.now(),draft:generated.draft,
+        selection:{grade:state.grade,chapters:state.chapters,types:state.types,
+          topicMode:state.topicMode,topic:state.topic,preset:state.preset,
+          questions:state.questions,required:state.required,branches:state.branches,total:state.total}});
+      try{localStorage.setItem(SAVED_KEY,JSON.stringify(saved.slice(-30)));}catch(e){}
+      render();$("rsgErr").textContent="حُفظ الامتحان باسم «"+name+"».";
+    };
+    document.querySelectorAll("[data-rsg-restore]").forEach(function(b){
+      b.onclick=function(){
+        var sv=savedExams()[+b.dataset.rsgRestore];if(!sv)return;
+        generated={draft:JSON.parse(JSON.stringify(sv.draft)),short:[]};
+        if(sv.selection){Object.keys(sv.selection).forEach(function(k){state[k]=sv.selection[k];});
+          state._chaptersInit=true;}
+        if(window.__raadExamDraft&&window.__raadExamDraft.setDraft)
+          window.__raadExamDraft.setDraft(JSON.parse(JSON.stringify(generated.draft)));
+        render();
+      };
+    });
+    document.querySelectorAll("[data-rsg-del-saved]").forEach(function(b){
+      b.onclick=function(){
+        var saved=savedExams();saved.splice(+b.dataset.rsgDelSaved,1);
+        try{localStorage.setItem(SAVED_KEY,JSON.stringify(saved));}catch(e){}
+        render();
+      };
+    });
+    if($("rsgCopySection"))$("rsgCopySection").onclick=function(){
+      state.section=($("rsgSection").value||"").trim();
+      if(!state.section){$("rsgErr").textContent="اكتب اسم الشعبة الثانية أولًا.";return;}
+      generate();
+    };
+    if($("rsgPrintCopies"))$("rsgPrintCopies").onclick=printCopies;
+    if($("rsgQrBtn"))$("rsgQrBtn").onclick=showSolutionsQR;
     if($("rsgGenerate"))$("rsgGenerate").onclick=generate;
     if($("rsgAgain"))$("rsgAgain").onclick=generate;
     document.querySelectorAll("[data-rsg-replace]").forEach(function(b){
@@ -475,6 +703,7 @@
       '<div id="rsgAltModal"><div class="rsg-altbox" id="rsgAltBox"></div></div>';
     document.body.appendChild(overlay);
     loadSelection();
+    setTimeout(openSolutionsFromQR,600);
     if(!Object.keys(state.types).length)applyPreset("system");
     openBtn.onclick=function(){overlay.classList.add("rsg-open");render();};
     $("rsgClose").onclick=function(){overlay.classList.remove("rsg-open");};
