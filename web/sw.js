@@ -102,6 +102,19 @@ self.addEventListener("fetch", (event) => {
       return response;
     });
 
+  // Boot-gate retries ("?r=N") and rescue reloads ("?raad-reload=...")
+  // must reach the network: the cache-first match below uses
+  // ignoreSearch, so without this a retry would be served the very
+  // cached chunk that just failed. Fall back to cache only offline.
+  const isRetryBypass =
+    url.searchParams.has("r") || url.searchParams.has("raad-reload");
+  if (isRetryBypass) {
+    event.respondWith(
+      networkFetch().catch(() => caches.match(req, { ignoreSearch: true }))
+    );
+    return;
+  }
+
   // AltStore metadata is tiny and must stay fresh: network-first.
   if (isAltStoreSource) {
     event.respondWith(

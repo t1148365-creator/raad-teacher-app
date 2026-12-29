@@ -17,6 +17,209 @@ RESOURCES = ROOT / "RaadTeacher" / "Resources"
 WEB_DIR = ROOT / "web"
 PROGRAMS = ("sijilli", "generator", "lesson-plan")
 SECRET_RE = re.compile(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}")
+EXPECTED_BANK_QUESTIONS = 6012
+
+# Generator boot gate (web only, 1.3.16). The old shell loaded every chunk
+# as a deferred script with an onerror "?r=1" retry: a retried bank chunk
+# could arrive AFTER the app chunk had already run and thrown
+# "bank not loaded", leaving the placeholder on screen forever, and the
+# old watchdog never fired for the generator (it looked for #splash,
+# which only sijilli has, or body text < 30 chars, while the generator
+# placeholder alone is ~150 chars). This loader instead loads chunks
+# strictly one by one, verifies the bank actually arrived (exact question
+# count) before any app chunk runs, retries a failed chunk up to 3 times
+# bypassing the cache (chunk-cache entry deleted first, then "?r=N",
+# which sw.js treats as network-first), and if booting still fails it
+# shows a rescue message whose reload button clears the generator chunk
+# cache before reloading. Tokens __CHUNKS_JSON__ / __EXPECTED__ are
+# replaced at build time.
+GENERATOR_BOOT_LOADER = r"""
+<script>
+(function () {
+  "use strict";
+  var CHUNKS = __CHUNKS_JSON__;
+  var EXPECTED = __EXPECTED__;
+  var MAX_ATTEMPTS = 3;
+  var ATTEMPT_TIMEOUT_MS = 30000;
+  var BOOT_WAIT_MS = 10000;
+  var STUCK_MS = 45000;
+  var PLACEHOLDER_MARK = "جارٍ فتح البرنامج";
+  var lastProgress = Date.now();
+  var rescueShown = false;
+
+  function setState(state) {
+    try { document.documentElement.setAttribute("data-raad-boot", state); } catch (e) {}
+  }
+  function root() { return document.querySelector(".hatch-space-root"); }
+  function booted() {
+    var r = root();
+    if (!r) return false;
+    var t = r.textContent || "";
+    return t.indexOf(PLACEHOLDER_MARK) === -1 && t.trim().length > 0 && r.children.length > 0;
+  }
+  function bankOk() {
+    var b = window.__BIOLOGY_STANDALONE__;
+    return !!b && Array.isArray(b.questions) && b.questions.length === EXPECTED;
+  }
+  function setStatus(text) {
+    var r = root();
+    if (!r) return;
+    var el = document.getElementById("raad-boot-status");
+    if (!el) {
+      var host = r.querySelector("p") || r;
+      el = document.createElement("span");
+      el.id = "raad-boot-status";
+      el.style.cssText = "display:block;margin-top:8px;font-size:14px;color:#0d6e63";
+      host.appendChild(el);
+    }
+    el.textContent = text;
+  }
+  // Delete cached copies of one chunk (name given) or of every generator
+  // chunk plus the generator shell (name null). Other programs' caches
+  // are left untouched.
+  function clearChunkCache(name) {
+    if (!window.caches || !caches.keys) return Promise.resolve();
+    return caches.keys().then(function (keys) {
+      return Promise.all(keys.map(function (key) {
+        return caches.open(key).then(function (cache) {
+          return cache.keys().then(function (reqs) {
+            return Promise.all(reqs.map(function (req) {
+              var path;
+              try { path = new URL(req.url).pathname; } catch (e) { return null; }
+              var hit = name
+                ? path.slice(-(name.length + 1)) === "/" + name
+                : /\/generator-(bank|app\d+)-[^\/]+\.js$/.test(path) ||
+                  path.slice(-15) === "/generator.html";
+              return hit ? cache.delete(req) : null;
+            }));
+          });
+        }).catch(function () {});
+      }));
+    }).catch(function () {});
+  }
+  function loadChunk(chunk) {
+    function attempt(n) {
+      lastProgress = Date.now();
+      setStatus(
+        (chunk.bank ? "جارٍ تحميل بنك الأسئلة…" : "جارٍ تحميل البرنامج…") +
+        (n > 1 ? " (محاولة " + n + " من " + MAX_ATTEMPTS + ")" : "")
+      );
+      var before = n > 1 ? clearChunkCache(chunk.name) : Promise.resolve();
+      return before.then(function () {
+        return new Promise(function (resolve, reject) {
+          var s = document.createElement("script");
+          s.async = false;
+          var done = false;
+          var timer = setTimeout(function () {
+            if (done) return;
+            done = true;
+            s.onload = s.onerror = null;
+            if (s.parentNode) s.parentNode.removeChild(s);
+            reject(new Error("timeout " + chunk.name));
+          }, ATTEMPT_TIMEOUT_MS);
+          s.onload = function () {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            // The gate: never run the app on a missing/short bank.
+            if (chunk.bank && !bankOk()) {
+              reject(new Error("bank verify failed"));
+              return;
+            }
+            lastProgress = Date.now();
+            resolve();
+          };
+          s.onerror = function () {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            reject(new Error("load failed " + chunk.name));
+          };
+          s.src = "./" + chunk.name + (n > 1 ? "?r=" + n + "&t=" + Date.now() : "");
+          document.body.appendChild(s);
+        });
+      }).catch(function (err) {
+        if (n < MAX_ATTEMPTS) return attempt(n + 1);
+        throw err;
+      });
+    }
+    return attempt(1);
+  }
+  function showRescue() {
+    if (rescueShown || booted()) return;
+    rescueShown = true;
+    setState("rescue");
+    var d = document.createElement("div");
+    d.id = "raad-boot-rescue";
+    d.setAttribute("dir", "rtl");
+    d.style.cssText = "position:fixed;inset:0;z-index:99999;background:#fff;color:#123;" +
+      "display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;" +
+      "font-family:Tahoma,'Segoe UI',system-ui,sans-serif;padding:24px;text-align:center";
+    var p = document.createElement("p");
+    p.style.cssText = "font-size:18px;margin:0;line-height:1.9";
+    p.textContent = "تعذّر تحميل مولّد الأسئلة وبنكه. تحقق من الإنترنت ثم اضغط إعادة التحميل؛ سيُمسح كاش قطع المولّد ويُحمَّل من جديد.";
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "إعادة التحميل ومسح كاش القطع";
+    btn.style.cssText = "font-size:17px;padding:12px 28px;border-radius:12px;border:0;background:#0d6e63;color:#fff;cursor:pointer";
+    btn.onclick = function () {
+      btn.disabled = true;
+      btn.textContent = "جارٍ مسح الكاش…";
+      var go = function () {
+        try {
+          var u = new URL(window.location.href);
+          u.searchParams.set("raad-reload", String(Date.now()));
+          window.location.replace(u.toString());
+        } catch (e) {
+          window.location.replace(window.location.pathname + "?raad-reload=" + Date.now());
+        }
+      };
+      clearChunkCache(null).then(go, go);
+    };
+    d.appendChild(p);
+    d.appendChild(btn);
+    document.body.appendChild(d);
+  }
+  function hideRescue() {
+    var d = document.getElementById("raad-boot-rescue");
+    if (d && d.parentNode) d.parentNode.removeChild(d);
+    rescueShown = false;
+  }
+  // Guard: fires on a stuck placeholder / empty React root, not on body
+  // text length (the placeholder alone is longer than the old threshold).
+  var guard = setInterval(function () {
+    if (booted()) {
+      setState("booted");
+      hideRescue();
+      clearInterval(guard);
+      return;
+    }
+    if (!rescueShown && Date.now() - lastProgress > STUCK_MS) showRescue();
+  }, 1000);
+
+  setState("loading");
+  var chain = Promise.resolve();
+  CHUNKS.forEach(function (chunk) {
+    chain = chain.then(function () { return loadChunk(chunk); });
+  });
+  chain.then(function () {
+    // All chunks ran; give React a bounded window to replace the
+    // placeholder, then rescue instead of hanging silently.
+    var deadline = Date.now() + BOOT_WAIT_MS;
+    (function poll() {
+      if (booted()) {
+        setState("booted");
+        hideRescue();
+        clearInterval(guard);
+        return;
+      }
+      if (Date.now() > deadline) { showRescue(); return; }
+      setTimeout(poll, 250);
+    })();
+  }).catch(function () { showRescue(); });
+})();
+</script>
+"""
 
 
 def make_icon_png(size: int) -> bytes:
@@ -87,7 +290,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     check(
         "index cards match program versions",
         '<span class="card-version">1.2.12</span>' in index_html
-        and '<span class="card-version">1.3.15</span>' in index_html
+        and '<span class="card-version">1.3.16</span>' in index_html
         and "6,012 سؤال" in index_html,
     )
 
@@ -115,7 +318,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     check("generator standalone bank present", m is not None)
     bank = json.loads(m.group(1))
     qs = bank["questions"]
-    check("generator question bank count", len(qs) == 6012, str(len(qs)))
+    check("generator question bank count", len(qs) == EXPECTED_BANK_QUESTIONS, str(len(qs)))
     unsolved = sum(1 for x in qs if x.get("needsAnswer")) + sum(
         1 for x in qs if not str(x.get("a") or "").strip()
     )
@@ -127,7 +330,8 @@ def verify_programs(decoded: dict[str, str]) -> None:
     )
     check(
         "generator runtime & bridge markers",
-        "1.3.15" in gen
+        "1.3.16" in gen
+        and "1.3.15" not in gen
         and "1.3.14" not in gen
         and "1.3.13" not in gen
         and "ورقة أسئلة وجواب بنفس الورقة" in gen
@@ -223,6 +427,7 @@ def split_heavy_program(html: str, program: str, build_id: str, out_dir: pathlib
         print(f"PASS generator images split to lazy files ({image_count})")
 
     counter = 0
+    generator_chunks: list[dict] = []
 
     def extract_script(match: re.Match) -> str:
         nonlocal counter
@@ -234,17 +439,53 @@ def split_heavy_program(html: str, program: str, build_id: str, out_dir: pathlib
         # heavy scripts it may depend on, which can blank the program.
         # Deferred classic scripts and modules execute in document order.
         counter += 1
-        if "__BIOLOGY_STANDALONE__" in body[:200]:
+        is_bank = "__BIOLOGY_STANDALONE__" in body[:200]
+        if is_bank:
             name = f"{program}-bank-{build_id}.js"
         else:
             name = f"{program}-app{counter}-{build_id}.js"
         (out_dir / name).write_text(body, encoding="utf-8")
+        if program == "generator":
+            # No static defer tags for the generator: the boot gate below
+            # loads chunks sequentially and verifies the bank first (the
+            # old onerror "?r=1" retry could deliver the bank after the
+            # app chunk had already thrown). All generator chunks are
+            # classic scripts; a module here would need loader support.
+            if 'type="module"' in attrs:
+                raise SystemExit("generator module script needs boot-loader support")
+            generator_chunks.append({"name": name, "bank": is_bank})
+            return ""
         retry = " onerror=\"this.onerror=null;this.src=this.src+'?r=1'\""
         if 'type="module"' in attrs:
             return f'<script type="module" crossorigin src="./{name}"{retry}></script>'
         return f'<script defer src="./{name}"{retry}></script>'
 
     html = re.sub(r"<script([^>]*)>(.*?)</script>", extract_script, html, flags=re.S)
+    if program == "generator":
+        if not generator_chunks or not generator_chunks[0]["bank"]:
+            raise SystemExit("generator boot gate: bank chunk is not first")
+        if sum(1 for c in generator_chunks if c["bank"]) != 1:
+            raise SystemExit("generator boot gate: expected exactly one bank chunk")
+        loader = GENERATOR_BOOT_LOADER.replace(
+            "__CHUNKS_JSON__", json.dumps(generator_chunks)
+        ).replace("__EXPECTED__", str(EXPECTED_BANK_QUESTIONS))
+        if "__CHUNKS_JSON__" in loader or "__EXPECTED__" in loader:
+            raise SystemExit("generator boot gate: unreplaced loader token")
+        if "</body>" not in html:
+            raise SystemExit("generator boot gate: no </body> to attach loader")
+        html = html.replace("</body>", loader + "</body>", 1)
+        # Build-time proof the racy/dead paths are gone from the shell.
+        for marker in ("data-raad-boot", "raad-boot-rescue", "bank verify failed"):
+            if marker not in html:
+                raise SystemExit(f"generator boot gate missing marker: {marker}")
+        if "?r=1" in html or f'<script defer src="./generator-' in html:
+            raise SystemExit("generator shell still has racy defer/onerror chunk tags")
+        print(
+            f"PASS generator boot gate ({len(generator_chunks)} chunks sequential, "
+            f"bank verified == {EXPECTED_BANK_QUESTIONS} before app, 3 cache-bypass retries)"
+        )
+        print(f"PASS {program} scripts split in order ({counter} files), shell {len(html):,} chars")
+        return html
     # Blank-page watchdog: if the app scripts failed to load/boot (mixed
     # old/new cache on the phone), never leave a silent white page.
     watchdog = (
