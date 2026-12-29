@@ -87,7 +87,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     check(
         "index cards match program versions",
         '<span class="card-version">1.2.12</span>' in index_html
-        and '<span class="card-version">1.3.12</span>' in index_html
+        and '<span class="card-version">1.3.13</span>' in index_html
         and "6,012 سؤال" in index_html,
     )
 
@@ -127,9 +127,13 @@ def verify_programs(decoded: dict[str, str]) -> None:
     )
     check(
         "generator runtime & bridge markers",
-        "1.3.12" in gen
+        "1.3.13" in gen
         and "ورقة أسئلة وجواب بنفس الورقة" in gen
         and "__raadAnswerSheet" in gen
+        and "__raadSimpleGen" in gen
+        and "توليد بسيط" in gen
+        and "تنزيل الحلول" in gen
+        and "نفس النمط فقط" in gen
         and "BLOOD_FALLBACK" in gen
         and "موضوع واحد فقط (عزل)" in gen
         and "singleTopics" in gen

@@ -333,12 +333,23 @@
   /* استبدال سؤال بالضغط عليه: بدائل من بنك المولّد الكامل، والبديل يُكتب
      بمسودة الامتحان نفسها فيبقى المولّد مصدر الحقيقة الواحد. */
   function alternativesFor(i) {
+    /* بدائل من نفس النمط فقط ومن الفصول الداخلة المختارة بالتوليد البسيط */
     var cur = QS[i], inExam = new Set(QS.map(function (q) { return q.q; }));
-    var bank = bankQuestions().filter(function (q) { return !q.excluded && !q.needsAnswer && String(q.a || '').trim(); });
-    var same = bank.filter(function (q) { return q.grade === cur.g && q.chapter === cur.c && q.type === cur.ty && !inExam.has(q.q); });
-    var sameChapter = bank.filter(function (q) { return q.grade === cur.g && q.chapter === cur.c && q.type !== cur.ty && !inExam.has(q.q); });
-    var sameGrade = bank.filter(function (q) { return q.grade === cur.g && q.chapter !== cur.c && !inExam.has(q.q); });
-    return { same: same, sameChapter: sameChapter, sameGrade: sameGrade };
+    var included = null;
+    try {
+      var sel = JSON.parse(localStorage.getItem("raad-simple-gen-v1") || "null");
+      if (sel && sel.grade === cur.g && Array.isArray(sel.chapters) && sel.chapters.length)
+        included = sel.chapters;
+    } catch (e) {}
+    var same = bankQuestions().filter(function (q) {
+      return !q.excluded && !q.needsAnswer && String(q.a || '').trim() &&
+        q.grade === cur.g && q.type === cur.ty && !inExam.has(q.q) &&
+        (included ? included.indexOf(q.chapter) >= 0 : q.chapter === cur.c);
+    });
+    for (var k = same.length - 1; k > 0; k--) {
+      var j = Math.floor(Math.random() * (k + 1)), t = same[k]; same[k] = same[j]; same[j] = t;
+    }
+    return { same: same, sameChapter: [], sameGrade: [] };
   }
   function writeReplacement(copy, cur, alt) {
     var model = copy.models[copy.activeModel || 0] || copy.models[0];
@@ -367,14 +378,13 @@
   function openAlternatives(i) {
     var cur = QS[i], alts = alternativesFor(i);
     var list = (alts.same.length ? alts.same : (alts.sameChapter.length ? alts.sameChapter : alts.sameGrade)).slice(0, 15);
-    var scope = alts.same.length ? "نفس المرحلة والفصل والنوع من بنك المولّد الكامل"
-      : (alts.sameChapter.length ? "نفس المرحلة والفصل (لا بديل بنفس النوع)" : "نفس المرحلة (لا بديل بنفس الفصل)");
+    var scope = "نفس النمط فقط ومن الفصول الداخلة المختارة";
     $("rasAltBox").innerHTML = "<h2>استبدال السؤال: " + esc(cur.q) + "</h2>" +
       '<div class="ras-note">بدائل جاهزة — ' + scope + ". البديل يحل محله بنفس الموضع والدرجة بالمولّد والنموذجين المخلوطين ونموذج التصحيح، ومسافة جوابه تُحسب من حله.</div>" +
       (list.length ? list.map(function (q, k) {
         return '<button class="ras-altitem" data-ras-alt="' + k + '">' + esc(q.q) +
           "<small>" + esc(q.type) + " · " + esc(q.chapter) + (q.topic ? " · " + esc(q.topic) : "") + "</small></button>";
-      }).join("") : "<p>لا بدائل متاحة لهذا السؤال بالبنك.</p>") +
+      }).join("") : "<p>لا بديل بنفس النمط بالفصول الداخلة — وسّع الفصول من «توليد بسيط».</p>") +
       '<button class="ras-alt" id="rasAltClose" style="margin-top:12px">إلغاء</button>';
     $("rasAltModal").classList.add("ras-open");
     $("rasAltClose").onclick = function () { $("rasAltModal").classList.remove("ras-open"); };
@@ -459,7 +469,8 @@
       "<b class=\"ras-title\">ورقة أسئلة وجواب</b>" +
       '<button id="rasModel1Btn" class="ras-on">نموذج 1</button>' +
       '<button id="rasModel2Btn" class="ras-alt">نموذج 2</button>' +
-      '<button id="rasCorrectionBtn" class="ras-alt">التصحيح</button>' +
+      '<button id="rasCorrectionBtn" class="ras-alt">معاينة الحلول</button>' +
+      '<button id="rasSolutionsDownload" class="ras-alt">تنزيل الحلول</button>' +
       '<button id="rasShuffleBtn" class="ras-alt">خلط</button>' +
       '<button id="rasPreviewBtn" class="ras-alt">معاينة</button>' +
       '<button id="rasPrintBtn">طباعة</button>' +
@@ -508,6 +519,8 @@
         selectedForReplace.clear(); updateReplaceBtn();
         previewAll = false; mode = "student"; genNote = "";
         regenerateCopies(); tabUI(); render();
+      }).catch(function () {
+        loadExam(); regenerateCopies(); tabUI(); render();
       });
     };
     $("rasCloseBtn").onclick = function () { overlay.classList.remove("ras-open"); };
@@ -539,11 +552,19 @@
     $("rasModel1Btn").onclick = function () { previewAll = false; mode = "student"; selectedCopy = 0; tabUI(); render(); };
     $("rasModel2Btn").onclick = function () { previewAll = false; mode = "student"; selectedCopy = 1; tabUI(); render(); };
     $("rasCorrectionBtn").onclick = function () { previewAll = false; mode = "sol"; tabUI(); render(); };
+    $("rasSolutionsDownload").onclick = function () {
+      if (!QS.length) { alert("لا أسئلة بعد — ولّد من «توليد بسيط» أولًا، والحلول تجهز معها."); return; }
+      var doc = sheetDocument([{copy: 0, mode: "sol"}]);
+      var blob = new Blob([doc], {type: "text/html;charset=utf-8"});
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "حلول-أحياء-" + (GRADE_LABEL[examGrade] || "") + ".html";
+      a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+    };
     $("rasShuffleBtn").onclick = function () { regenerateCopies(); if (!previewAll) mode = "student"; tabUI(); render(); };
     $("rasPreviewBtn").onclick = function () { previewAll = !previewAll; render(); };
     $("rasPrintBtn").onclick = function () {
       if (previewAll) runPrintQueue([{copy:0, mode:"student"}, {copy:1, mode:"student"}, {copy:0, mode:"sol"}]);
-      else if (previewAll) runPrintQueue([{copy:0, mode:"student"}, {copy:1, mode:"student"}, {copy:0, mode:"sol"}]);
       else runPrintQueue([{copy: selectedCopy, mode: mode}]);
     };
     $("rasPrintAllBtn").onclick = function () {
@@ -557,14 +578,15 @@
         ? JSON.parse(JSON.stringify(window.__raadExamDraft.draft)) : null;
       Array.from(selectedForReplace).forEach(function (i) {
         var alts = alternativesFor(i);
-        var list = alts.same.length ? alts.same : (alts.sameChapter.length ? alts.sameChapter : alts.sameGrade);
+        var list = alts.same;
         if (list.length) { applyReplacement(i, list[Math.floor(Math.random() * list.length)], batchCopy); done++; }
         else failed++;
       });
       if (batchCopy && done && window.__raadExamDraft.setDraft) {
         window.__raadExamDraft.setDraft(batchCopy); draft = batchCopy;
       }
-      genNote = "استُبدل " + done + " سؤالًا محددًا ببدائل جاهزة من البنك الكامل" +
+      selectedForReplace.clear(); updateReplaceBtn();
+      genNote = "استُبدل " + done + " سؤالًا محددًا ببدائل من نفس النمط والفصول الداخلة" +
         (failed ? "، وتعذّر " + failed + " لعدم توفر بديل" : "") + ".";
       render();
     };

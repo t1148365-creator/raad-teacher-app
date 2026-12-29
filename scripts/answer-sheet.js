@@ -1,4 +1,4 @@
-/* RaadTeacher generator: «ورقة أسئلة وجواب بنفس الورقة» (1.3.11).
+/* RaadTeacher generator: «ورقة أسئلة وجواب بنفس الورقة» (1.3.13).
    وضع داخل المولّد نفسه لا برنامج منفصل: الأسئلة من امتحان المولّد الحالي
    (window.__raadExamDraft) بمراحل توليده نفسها، والبدائل من بنكه الكامل،
    والترويسة من إعداداته. الجديد فقط: مجال جواب الطالب حسب طول الحل،
@@ -543,12 +543,23 @@ const BLOOD_FALLBACK = (() => {
   /* استبدال سؤال بالضغط عليه: بدائل من بنك المولّد الكامل، والبديل يُكتب
      بمسودة الامتحان نفسها فيبقى المولّد مصدر الحقيقة الواحد. */
   function alternativesFor(i) {
+    /* بدائل من نفس النمط فقط ومن الفصول الداخلة المختارة بالتوليد البسيط */
     var cur = QS[i], inExam = new Set(QS.map(function (q) { return q.q; }));
-    var bank = bankQuestions().filter(function (q) { return !q.excluded && !q.needsAnswer && String(q.a || '').trim(); });
-    var same = bank.filter(function (q) { return q.grade === cur.g && q.chapter === cur.c && q.type === cur.ty && !inExam.has(q.q); });
-    var sameChapter = bank.filter(function (q) { return q.grade === cur.g && q.chapter === cur.c && q.type !== cur.ty && !inExam.has(q.q); });
-    var sameGrade = bank.filter(function (q) { return q.grade === cur.g && q.chapter !== cur.c && !inExam.has(q.q); });
-    return { same: same, sameChapter: sameChapter, sameGrade: sameGrade };
+    var included = null;
+    try {
+      var sel = JSON.parse(localStorage.getItem("raad-simple-gen-v1") || "null");
+      if (sel && sel.grade === cur.g && Array.isArray(sel.chapters) && sel.chapters.length)
+        included = sel.chapters;
+    } catch (e) {}
+    var same = bankQuestions().filter(function (q) {
+      return !q.excluded && !q.needsAnswer && String(q.a || '').trim() &&
+        q.grade === cur.g && q.type === cur.ty && !inExam.has(q.q) &&
+        (included ? included.indexOf(q.chapter) >= 0 : q.chapter === cur.c);
+    });
+    for (var k = same.length - 1; k > 0; k--) {
+      var j = Math.floor(Math.random() * (k + 1)), t = same[k]; same[k] = same[j]; same[j] = t;
+    }
+    return { same: same, sameChapter: [], sameGrade: [] };
   }
   function writeReplacement(copy, cur, alt) {
     var model = copy.models[copy.activeModel || 0] || copy.models[0];
@@ -577,14 +588,13 @@ const BLOOD_FALLBACK = (() => {
   function openAlternatives(i) {
     var cur = QS[i], alts = alternativesFor(i);
     var list = (alts.same.length ? alts.same : (alts.sameChapter.length ? alts.sameChapter : alts.sameGrade)).slice(0, 15);
-    var scope = alts.same.length ? "نفس المرحلة والفصل والنوع من بنك المولّد الكامل"
-      : (alts.sameChapter.length ? "نفس المرحلة والفصل (لا بديل بنفس النوع)" : "نفس المرحلة (لا بديل بنفس الفصل)");
+    var scope = "نفس النمط فقط ومن الفصول الداخلة المختارة";
     $("rasAltBox").innerHTML = "<h2>استبدال السؤال: " + esc(cur.q) + "</h2>" +
       '<div class="ras-note">بدائل جاهزة — ' + scope + ". البديل يحل محله بنفس الموضع والدرجة بالمولّد والنموذجين المخلوطين ونموذج التصحيح، ومسافة جوابه تُحسب من حله.</div>" +
       (list.length ? list.map(function (q, k) {
         return '<button class="ras-altitem" data-ras-alt="' + k + '">' + esc(q.q) +
           "<small>" + esc(q.type) + " · " + esc(q.chapter) + (q.topic ? " · " + esc(q.topic) : "") + "</small></button>";
-      }).join("") : "<p>لا بدائل متاحة لهذا السؤال بالبنك.</p>") +
+      }).join("") : "<p>لا بديل بنفس النمط بالفصول الداخلة — وسّع الفصول من «توليد بسيط».</p>") +
       '<button class="ras-alt" id="rasAltClose" style="margin-top:12px">إلغاء</button>';
     $("rasAltModal").classList.add("ras-open");
     $("rasAltClose").onclick = function () { $("rasAltModal").classList.remove("ras-open"); };
@@ -648,7 +658,7 @@ const BLOOD_FALLBACK = (() => {
   }
 
   var SHEET_CSS = ".ras-pages{padding:18px 8px 40px;display:flex;flex-direction:column;align-items:center;gap:22px;overflow:hidden;font-family:\"Segoe UI\",Tahoma,Arial,sans-serif;color:#1c2430}\n.ras-page-scale{position:relative;flex:none;margin-inline:auto}\n.ras-page{print-color-adjust:exact;-webkit-print-color-adjust:exact;background:#fff;width:210mm;min-height:297mm;padding:9mm 11mm 11mm;box-shadow:0 3px 14px rgba(0,0,0,.18);position:relative;transform-origin:top right;box-sizing:border-box}\n.ras-phead{border-bottom:2.5px solid #1c2430;padding-bottom:4px;margin-bottom:6px;text-align:center}\n.ras-phead .ras-t{font-size:17px;font-weight:800}\n.ras-phead .ras-s{font-size:13px;color:#334155;margin-top:5px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}\n.ras-pfoot{position:absolute;bottom:5mm;right:0;left:0;text-align:center;font-size:12px;color:#64748b}\n.ras-q{margin-bottom:6px;break-inside:avoid}\n.ras-qpair{display:flex;gap:12px}.ras-qpair .ras-q{flex:1;min-width:0}\n.ras-qhead{display:flex;gap:8px;align-items:baseline;cursor:pointer;flex-wrap:wrap}\n.ras-qhead:hover .ras-qtext{color:#1d4ed8;text-decoration:underline dotted}\n.ras-qnum{background:#2563eb;color:#fff;border-radius:6px;padding:1px 9px;font-weight:700;font-size:14px;white-space:nowrap}\n.ras-qtext{font-size:15.5px;font-weight:600;line-height:1.55}\n.ras-qmeta{font-size:12px;color:#64748b;white-space:nowrap}\n.ras-grade{margin-inline-start:auto;background:#fef3c7;border:1px solid #f59e0b;border-radius:6px;padding:1px 8px;font-size:13px;font-weight:700;white-space:nowrap}\n.ras-adjust{display:flex;gap:5px;align-items:center;font-size:12px;color:#475569;margin-top:4px}\n.ras-adjust button{padding:1px 8px;font-size:13px;border-radius:6px;background:#fff;color:#2563eb;border:1.5px solid #2563eb;cursor:pointer;font-family:inherit}\n.ras-space{margin-top:3px;border:1px dashed #cbd5e1;border-radius:6px;position:relative}\n.ras-space.ras-ruled{background-image:repeating-linear-gradient(to bottom,transparent 0,transparent var(--ras-rule,26px),#dbe4f0 var(--ras-rule,26px),#dbe4f0 calc(var(--ras-rule,26px) + 1px))}\n.ras-space.ras-draw{border:1.5px solid #94a3b8;background:#fbfdff}\n.ras-space .ras-hint{position:absolute;top:4px;inset-inline-start:8px;font-size:11.5px;color:#94a3b8}\n.ras-enum{margin-top:6px}\n.ras-enumrow{display:flex;gap:8px;align-items:flex-end}\n.ras-enumn{font-weight:700;color:#2563eb;width:22px;text-align:center;padding-bottom:4px}\n.ras-enumline{flex:1;border-bottom:1.5px solid #cbd5e1}\ntable.ras-cmp{width:100%;border-collapse:collapse;margin-top:4px;font-size:13.5px}\ntable.ras-cmp th,table.ras-cmp td{border:1.5px solid #94a3b8;padding:3px 6px;vertical-align:top;line-height:1.7}\ntable.ras-cmp th{background:#eff6ff;font-weight:800;text-align:center}\ntable.ras-cmp td.ras-rowlab{background:#f8fafc;font-weight:700;width:18%}\n.ras-sol .ras-ans{margin-top:3px;background:#f0fdf4;border:1px solid #86efac;border-radius:6px;padding:8px 12px;font-size:14.5px;line-height:1.7;white-space:pre-wrap}\n.ras-sol table.ras-cmp td{background:#f0fdf4}\n.ras-calc{font-size:12px;color:#64748b;margin-top:4px}\n.ras-blanktitle{font-size:17px;font-weight:800;text-align:center;margin-bottom:8px}\n.ras-preview-title{width:100%;text-align:center;font-size:18px;font-weight:800;color:#1d4ed8;background:#dbeafe;border:1.5px solid #93c5fd;border-radius:10px;padding:9px;box-sizing:border-box}\n.ras-selbox{font-size:12px;color:#475569;display:flex;gap:4px;align-items:center}";
-  var UI_CSS = "#rasOpenBtn{position:fixed;left:10px;bottom:calc(215px + env(safe-area-inset-bottom,0px));z-index:60;background:#0d6e63;color:#fff;border:0;border-radius:999px;padding:10px 16px;font-size:14px;font-weight:700;cursor:pointer;font-family:Tahoma,'Segoe UI',system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.3)}\n#rasOverlay{position:fixed;inset:0;z-index:210;background:#e8ebee;overflow:auto;display:none;font-family:\"Segoe UI\",Tahoma,Arial,sans-serif;color:#1c2430}\n#rasOverlay.ras-open{display:block}\n#rasOverlay.ras-preview .ras-adjust,#rasOverlay.ras-preview .ras-selbox{display:none!important}\n.ras-controls{position:sticky;top:0;z-index:10;background:#fff;border-bottom:2px solid #2563eb;padding:10px 14px;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;box-shadow:0 2px 8px rgba(0,0,0,.12)}\n.ras-controls h1{font-size:16px;margin:0;color:#1d4ed8;width:100%}\n.ras-ctl{display:flex;align-items:center;gap:7px;font-size:14px;flex-wrap:wrap;max-width:100%}\n.ras-ctl input,.ras-ctl select{max-width:100%}\n.ras-ctl label{white-space:nowrap}\n.ras-controls input[type=range]{width:160px;accent-color:#2563eb}\n.ras-controls select,.ras-controls input[type=text],.ras-controls input[type=date]{padding:6px;border:1px solid #cbd5e1;border-radius:7px;font-size:14px;font-family:inherit}\n.ras-controls button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:8px 13px;font-size:14px;cursor:pointer;font-family:inherit}\n.ras-controls button.ras-alt{background:#fff;color:#2563eb;border:1.5px solid #2563eb}\n.ras-controls button.ras-on{background:#1d4ed8;outline:2px solid #93c5fd}\n.ras-controls button.ras-small{padding:3px 9px;font-size:13px}\n.ras-controls button.ras-tg{background:#229ed9}\n.ras-controls button.ras-wa{background:#25d366;color:#063}\n#rasMultVal{font-weight:700;min-width:44px}\n.ras-note{font-size:12.5px;color:#475569;width:100%;line-height:1.7}\n.ras-sharebar{width:100%;display:flex;flex-wrap:wrap;gap:8px;align-items:center}\n#rasAltModal{position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:220;display:none;align-items:flex-start;justify-content:center;padding:18px 10px;overflow:auto}\n#rasAltModal.ras-open{display:flex}\n.ras-altbox{background:#fff;border-radius:14px;max-width:680px;width:100%;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.3);box-sizing:border-box}\n.ras-altbox h2{margin:0 0 6px;font-size:17px;color:#1d4ed8}\n.ras-altitem{display:block;width:100%;text-align:right;background:#f8fafc;color:#1c2430;border:1.5px solid #cbd5e1;border-radius:8px;padding:8px 13px;margin-top:8px;line-height:1.7;cursor:pointer;font-family:inherit;font-size:14px}\n.ras-altitem:hover{border-color:#2563eb;background:#eff6ff}\n.ras-altitem small{color:#64748b;display:block}\n\n@media print{\nbody.ras-printing>*:not(#rasOverlay){display:none!important}\nbody.ras-printing #rasOverlay{position:static;overflow:visible;background:#fff}\nbody.ras-printing .ras-controls,body.ras-printing .ras-adjust,body.ras-printing .ras-preview-title,body.ras-printing #rasAltModal{display:none!important}\nbody.ras-printing .ras-pages{padding:0;gap:0;overflow:visible}\nbody.ras-printing .ras-page-scale{width:auto!important;height:auto!important}\nbody.ras-printing .ras-page{box-shadow:none;width:auto;min-height:auto;height:296mm;page-break-after:always;transform:none!important}\nbody.ras-printing .ras-page-scale:last-child .ras-page{page-break-after:auto}\n@page{size:A4;margin:0}\n}\n\n/* 1.3.12: compact phone toolbar, sheet first */\n.ras-controls{padding:6px 8px;gap:4px}\n.ras-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;width:100%}\n.ras-title{font-size:15px;color:#1d4ed8;white-space:nowrap}\n.ras-bar button{padding:7px 10px;font-size:13.5px;flex:1 1 auto;white-space:nowrap}\n#rasSummary{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.4}\n.ras-more{display:none;width:100%;flex-wrap:wrap;gap:8px 12px;align-items:center;border-top:1px solid #e2e8f0;padding-top:8px}\n.ras-more.ras-show{display:flex}\n.ras-pages{padding:10px 4px 32px}\n@media (max-width:600px){.ras-title{width:100%}.ras-controls button{padding:7px 8px;font-size:13px}.ras-controls input[type=range]{width:120px}}\n\n.ras-bar button,.ras-more button{min-height:44px}\n.ras-empty{background:#fff;border:2px dashed #94a3b8;border-radius:14px;padding:28px 18px;text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center;max-width:420px;margin:24px auto;color:#1c2430}\n.ras-empty b{font-size:19px;color:#1d4ed8}\n.ras-empty button{min-height:44px;padding:8px 18px;border-radius:8px;font-family:inherit;cursor:pointer}\n.ras-grade{color:#92400e}\n";
+  var UI_CSS = "#rasOpenBtn{position:fixed;left:10px;bottom:calc(215px + env(safe-area-inset-bottom,0px));z-index:60;background:#0d6e63;color:#fff;border:0;border-radius:999px;padding:10px 16px;font-size:14px;font-weight:700;cursor:pointer;font-family:Tahoma,'Segoe UI',system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.3)}\n#rasOverlay{position:fixed;inset:0;z-index:210;background:#e8ebee;overflow:auto;display:none;font-family:\"Segoe UI\",Tahoma,Arial,sans-serif;color:#1c2430}\n#rasOverlay.ras-open{display:block}\n#rasOverlay.ras-preview .ras-adjust,#rasOverlay.ras-preview .ras-selbox{display:none!important}\n.ras-controls{position:sticky;top:0;z-index:10;background:#fff;border-bottom:2px solid #2563eb;padding:10px 14px;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;box-shadow:0 2px 8px rgba(0,0,0,.12)}\n.ras-controls h1{font-size:16px;margin:0;color:#1d4ed8;width:100%}\n.ras-ctl{display:flex;align-items:center;gap:7px;font-size:14px;flex-wrap:wrap;max-width:100%}\n.ras-ctl input,.ras-ctl select{max-width:100%}\n.ras-ctl label{white-space:nowrap}\n.ras-controls input[type=range]{width:160px;accent-color:#2563eb}\n.ras-controls select,.ras-controls input[type=text],.ras-controls input[type=date]{padding:6px;border:1px solid #cbd5e1;border-radius:7px;font-size:14px;font-family:inherit}\n.ras-controls button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:8px 13px;font-size:14px;cursor:pointer;font-family:inherit}\n.ras-controls button.ras-alt{background:#fff;color:#2563eb;border:1.5px solid #2563eb}\n.ras-controls button.ras-on{background:#1d4ed8;outline:2px solid #93c5fd}\n.ras-controls button.ras-small{padding:3px 9px;font-size:13px}\n.ras-controls button.ras-tg{background:#229ed9}\n.ras-controls button.ras-wa{background:#25d366;color:#063}\n#rasMultVal{font-weight:700;min-width:44px}\n.ras-note{font-size:12.5px;color:#475569;width:100%;line-height:1.7}\n.ras-sharebar{width:100%;display:flex;flex-wrap:wrap;gap:8px;align-items:center}\n#rasAltModal{position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:220;display:none;align-items:flex-start;justify-content:center;padding:18px 10px;overflow:auto}\n#rasAltModal.ras-open{display:flex}\n.ras-altbox{background:#fff;border-radius:14px;max-width:680px;width:100%;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.3);box-sizing:border-box}\n.ras-altbox h2{margin:0 0 6px;font-size:17px;color:#1d4ed8}\n.ras-altitem{display:block;width:100%;text-align:right;background:#f8fafc;color:#1c2430;border:1.5px solid #cbd5e1;border-radius:8px;padding:8px 13px;margin-top:8px;line-height:1.7;cursor:pointer;font-family:inherit;font-size:14px}\n.ras-altitem:hover{border-color:#2563eb;background:#eff6ff}\n.ras-altitem small{color:#64748b;display:block}\n\n@media print{\nbody.ras-printing>*:not(#rasOverlay){display:none!important}\nbody.ras-printing #rasOverlay{position:static;overflow:visible;background:#fff}\nbody.ras-printing .ras-controls,body.ras-printing .ras-adjust,body.ras-printing .ras-selbox,body.ras-printing .ras-preview-title,body.ras-printing #rasAltModal{display:none!important}\nbody.ras-printing .ras-pages{padding:0;gap:0;overflow:visible}\nbody.ras-printing .ras-page-scale{width:auto!important;height:auto!important}\nbody.ras-printing .ras-page{box-shadow:none;width:auto;min-height:auto;height:296mm;page-break-after:always;transform:none!important}\nbody.ras-printing .ras-page-scale:last-child .ras-page{page-break-after:auto}\n@page{size:A4;margin:0}\n}\n\n/* 1.3.12: compact phone toolbar, sheet first */\n.ras-controls{padding:6px 8px;gap:4px}\n.ras-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;width:100%}\n.ras-title{font-size:15px;color:#1d4ed8;white-space:nowrap}\n.ras-bar button{padding:7px 10px;font-size:13.5px;flex:1 1 auto;white-space:nowrap}\n#rasSummary{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.4}\n.ras-more{max-height:55vh;overflow-y:auto;display:none;width:100%;flex-wrap:wrap;gap:8px 12px;align-items:center;border-top:1px solid #e2e8f0;padding-top:8px}\n.ras-more.ras-show{display:flex}\n.ras-pages{padding:10px 4px 32px}\n@media (max-width:600px){.ras-title{width:100%}.ras-controls button{padding:7px 8px;font-size:13px}.ras-controls input[type=range]{width:120px}}\n\n.ras-bar button,.ras-more button{min-height:44px}\n.ras-empty{background:#fff;border:2px dashed #94a3b8;border-radius:14px;padding:28px 18px;text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center;max-width:420px;margin:24px auto;color:#1c2430}\n.ras-empty b{font-size:19px;color:#1d4ed8}\n.ras-empty button{min-height:44px;padding:8px 18px;border-radius:8px;font-family:inherit;cursor:pointer}\n.ras-grade{color:#92400e}\n";
 
   function buildUI() {
     var style = document.createElement("style");
@@ -669,7 +679,8 @@ const BLOOD_FALLBACK = (() => {
       "<b class=\"ras-title\">ورقة أسئلة وجواب</b>" +
       '<button id="rasModel1Btn" class="ras-on">نموذج 1</button>' +
       '<button id="rasModel2Btn" class="ras-alt">نموذج 2</button>' +
-      '<button id="rasCorrectionBtn" class="ras-alt">التصحيح</button>' +
+      '<button id="rasCorrectionBtn" class="ras-alt">معاينة الحلول</button>' +
+      '<button id="rasSolutionsDownload" class="ras-alt">تنزيل الحلول</button>' +
       '<button id="rasShuffleBtn" class="ras-alt">خلط</button>' +
       '<button id="rasPreviewBtn" class="ras-alt">معاينة</button>' +
       '<button id="rasPrintBtn">طباعة</button>' +
@@ -718,6 +729,8 @@ const BLOOD_FALLBACK = (() => {
         selectedForReplace.clear(); updateReplaceBtn();
         previewAll = false; mode = "student"; genNote = "";
         regenerateCopies(); tabUI(); render();
+      }).catch(function () {
+        loadExam(); regenerateCopies(); tabUI(); render();
       });
     };
     $("rasCloseBtn").onclick = function () { overlay.classList.remove("ras-open"); };
@@ -749,11 +762,19 @@ const BLOOD_FALLBACK = (() => {
     $("rasModel1Btn").onclick = function () { previewAll = false; mode = "student"; selectedCopy = 0; tabUI(); render(); };
     $("rasModel2Btn").onclick = function () { previewAll = false; mode = "student"; selectedCopy = 1; tabUI(); render(); };
     $("rasCorrectionBtn").onclick = function () { previewAll = false; mode = "sol"; tabUI(); render(); };
+    $("rasSolutionsDownload").onclick = function () {
+      if (!QS.length) { alert("لا أسئلة بعد — ولّد من «توليد بسيط» أولًا، والحلول تجهز معها."); return; }
+      var doc = sheetDocument([{copy: 0, mode: "sol"}]);
+      var blob = new Blob([doc], {type: "text/html;charset=utf-8"});
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "حلول-أحياء-" + (GRADE_LABEL[examGrade] || "") + ".html";
+      a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+    };
     $("rasShuffleBtn").onclick = function () { regenerateCopies(); if (!previewAll) mode = "student"; tabUI(); render(); };
     $("rasPreviewBtn").onclick = function () { previewAll = !previewAll; render(); };
     $("rasPrintBtn").onclick = function () {
       if (previewAll) runPrintQueue([{copy:0, mode:"student"}, {copy:1, mode:"student"}, {copy:0, mode:"sol"}]);
-      else if (previewAll) runPrintQueue([{copy:0, mode:"student"}, {copy:1, mode:"student"}, {copy:0, mode:"sol"}]);
       else runPrintQueue([{copy: selectedCopy, mode: mode}]);
     };
     $("rasPrintAllBtn").onclick = function () {
@@ -767,14 +788,15 @@ const BLOOD_FALLBACK = (() => {
         ? JSON.parse(JSON.stringify(window.__raadExamDraft.draft)) : null;
       Array.from(selectedForReplace).forEach(function (i) {
         var alts = alternativesFor(i);
-        var list = alts.same.length ? alts.same : (alts.sameChapter.length ? alts.sameChapter : alts.sameGrade);
+        var list = alts.same;
         if (list.length) { applyReplacement(i, list[Math.floor(Math.random() * list.length)], batchCopy); done++; }
         else failed++;
       });
       if (batchCopy && done && window.__raadExamDraft.setDraft) {
         window.__raadExamDraft.setDraft(batchCopy); draft = batchCopy;
       }
-      genNote = "استُبدل " + done + " سؤالًا محددًا ببدائل جاهزة من البنك الكامل" +
+      selectedForReplace.clear(); updateReplaceBtn();
+      genNote = "استُبدل " + done + " سؤالًا محددًا ببدائل من نفس النمط والفصول الداخلة" +
         (failed ? "، وتعذّر " + failed + " لعدم توفر بديل" : "") + ".";
       render();
     };
@@ -806,3 +828,4 @@ const BLOOD_FALLBACK = (() => {
   if (document.body) buildUI();
   else document.addEventListener("DOMContentLoaded", buildUI);
 })();
+
