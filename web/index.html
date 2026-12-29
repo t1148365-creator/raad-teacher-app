@@ -632,7 +632,7 @@
         <div class="card-body">
           <div class="card-title-row">
             <span class="card-title">سجلّي</span>
-            <span class="card-version">1.2.12</span>
+            <span class="card-version">1.2.13</span>
           </div>
           <div class="card-desc">درجات الطلاب للصفوف الستة</div>
           <div class="card-meta">
@@ -1218,7 +1218,7 @@
           frame = document.createElement("iframe");
           frame.className = "program-frame is-active";
           frame.title = title;
-          frame.setAttribute("allow", "clipboard-read; clipboard-write; fullscreen");
+          frame.setAttribute("allow", "clipboard-read; clipboard-write; fullscreen; web-share");
           frame.addEventListener("load", function () {
             if (activeProgram === program) viewerLoading.classList.remove("is-visible");
           });
