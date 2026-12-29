@@ -19,7 +19,7 @@ PROGRAMS = ("sijilli", "generator", "lesson-plan")
 SECRET_RE = re.compile(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}")
 EXPECTED_BANK_QUESTIONS = 6012
 
-# Generator boot gate (web only, since 1.3.16; kept in 1.3.17). The old shell loaded every chunk
+# Generator boot gate (web only, since 1.3.16; kept in 1.3.19). The old shell loaded every chunk
 # as a deferred script with an onerror "?r=1" retry: a retried bank chunk
 # could arrive AFTER the app chunk had already run and thrown
 # "bank not loaded", leaving the placeholder on screen forever, and the
@@ -290,7 +290,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     check(
         "index cards match program versions",
         '<span class="card-version">1.2.12</span>' in index_html
-        and '<span class="card-version">1.3.17</span>' in index_html
+        and '<span class="card-version">1.3.19</span>' in index_html
         and "6,012 سؤال" in index_html,
     )
 
@@ -328,19 +328,30 @@ def verify_programs(decoded: dict[str, str]) -> None:
         gen.count("data:image/jpeg;base64,") >= 44,
         f"jpegs={gen.count('data:image/jpeg;base64,')}",
     )
-    # 1.3.17: the answer-on-same-sheet mode was removed entirely by
-    # raad's decision and the generator is back to the pre-sheet system
-    # (identical to 1.3.10 modulo the version string), keeping the
-    # 1.3.16 boot gate, the 6012 bank, single-topic isolation and the
-    # old solutions flow. The checks below pin both halves: old-system
-    # markers present, sheet/Blood/Wasm markers absent. ("Blood" as a
-    # biology term inside bank questions is curriculum content, not
-    # the Blood language, and stays.)
+    # 1.3.19: raad asked for exactly one addition and nothing else
+    # changed: a single button above the paper («تحويل إلى أجوبة
+    # بالورقة» / «إرجاع الورقة طبيعية») that expands the same sheet in the
+    # same order, putting a ruled student-answer space under each
+    # question/branch with the full solution (drawings + labels)
+    # written in it, staying until hidden. The old solutions
+    # button/flow, question pattern, 1.3.16 boot gate, 6012 bank and
+    # single-topic isolation are untouched, and the removed
+    # answer-sheet/Blood/Wasm mode stays removed. The checks below
+    # pin all of it: one-button markers present exactly once,
+    # old-system markers present, sheet/Blood/Wasm markers absent.
+    # ("Blood" as a biology term inside bank questions is curriculum
+    # content, not the Blood language, and stays.)
     check(
-        "generator 1.3.17 old system restored, answer sheet & Blood/Wasm removed",
-        "1.3.17" in gen
+        "generator 1.3.19 one answer-on-paper button, old system & solutions unchanged, answer sheet & Blood/Wasm absent",
+        "1.3.19" in gen
+        and "1.3.18" not in gen
+        and "1.3.17" not in gen
         and "1.3.16" not in gen
         and "1.3.15" not in gen
+        and gen.count("تحويل إلى أجوبة بالورقة") == 1
+        and gen.count("إرجاع الورقة طبيعية") == 1
+        and "__raadAnswerOnPaper" in gen
+        and "raad-aop" in gen
         and "ورقة أسئلة وجواب" not in gen
         and "إجابة بنفس الورقة" not in gen
         and "رجوع للأسئلة كاملة" not in gen
