@@ -1,4 +1,4 @@
-/* RaadTeacher generator: «ورقة أسئلة وجواب بنفس الورقة» (1.3.13).
+/* RaadTeacher generator: «ورقة أسئلة وجواب بنفس الورقة» (1.3.15).
    وضع داخل المولّد نفسه لا برنامج منفصل: الأسئلة من امتحان المولّد الحالي
    (window.__raadExamDraft) بمراحل توليده نفسها، والبدائل من بنكه الكامل،
    والترويسة من إعداداته. الجديد فقط: مجال جواب الطالب حسب طول الحل،
@@ -501,7 +501,7 @@ const BLOOD_FALLBACK = (() => {
     $("rasPreviewBtn").className = previewAll ? "ras-on" : "ras-alt";
     if (!QS.length) {
       $("rasSummary").textContent = "لا أسئلة بالامتحان الحالي بعد. ولّد امتحانًا بمراحل المولّد أولًا (مرحلة/فصل/عزل موضوع/حتى موضوع/كوز/شهري)، ثم افتح هذه الورقة فتقرأ أسئلته نفسها بمجال جواب للطالب.";
-      $("rasPages").innerHTML = '<div class="ras-empty"><b>لا أسئلة بعد</b><span>ولّد امتحانًا بمراحل المولّد أولًا، ثم افتح هذه الورقة.</span><button id="rasEmptyClose" class="ras-alt">رجوع للمولّد</button></div>';
+      $("rasPages").innerHTML = '<div class="ras-empty"><b>لا أسئلة بعد</b><span>ولّد امتحانًا بمراحل المولّد أولًا، ثم افتح هذه الورقة.</span><button id="rasEmptyClose" class="ras-alt">رجوع للأسئلة كاملة</button></div>';
       $("rasEmptyClose").onclick = function () { $("rasOverlay").classList.remove("ras-open"); };
       return;
     }
@@ -543,23 +543,16 @@ const BLOOD_FALLBACK = (() => {
   /* استبدال سؤال بالضغط عليه: بدائل من بنك المولّد الكامل، والبديل يُكتب
      بمسودة الامتحان نفسها فيبقى المولّد مصدر الحقيقة الواحد. */
   function alternativesFor(i) {
-    /* بدائل من نفس النمط فقط ومن الفصول الداخلة المختارة بالتوليد البسيط */
+    /* تغيير سؤال: بدائل من نفس النمط فقط ومن نفس الفصل، من بنك المولّد الكامل */
     var cur = QS[i], inExam = new Set(QS.map(function (q) { return q.q; }));
-    var included = null;
-    try {
-      var sel = JSON.parse(localStorage.getItem("raad-simple-gen-v1") || "null");
-      if (sel && sel.grade === cur.g && Array.isArray(sel.chapters) && sel.chapters.length)
-        included = sel.chapters;
-    } catch (e) {}
     var same = bankQuestions().filter(function (q) {
       return !q.excluded && !q.needsAnswer && String(q.a || '').trim() &&
-        q.grade === cur.g && q.type === cur.ty && !inExam.has(q.q) &&
-        (included ? included.indexOf(q.chapter) >= 0 : q.chapter === cur.c);
+        q.grade === cur.g && q.chapter === cur.c && q.type === cur.ty && !inExam.has(q.q);
     });
     for (var k = same.length - 1; k > 0; k--) {
-      var j = Math.floor(Math.random() * (k + 1)), t = same[k]; same[k] = same[j]; same[j] = t;
+      var j = Math.floor(Math.random() * (k + 1)), tmp = same[k]; same[k] = same[j]; same[j] = tmp;
     }
-    return { same: same, sameChapter: [], sameGrade: [] };
+    return { same: same };
   }
   function writeReplacement(copy, cur, alt) {
     var model = copy.models[copy.activeModel || 0] || copy.models[0];
@@ -587,14 +580,14 @@ const BLOOD_FALLBACK = (() => {
   }
   function openAlternatives(i) {
     var cur = QS[i], alts = alternativesFor(i);
-    var list = (alts.same.length ? alts.same : (alts.sameChapter.length ? alts.sameChapter : alts.sameGrade)).slice(0, 15);
-    var scope = "نفس النمط فقط ومن الفصول الداخلة المختارة";
+    var list = alts.same.slice(0, 15);
+    var scope = "نفس النمط فقط ومن نفس الفصل";
     $("rasAltBox").innerHTML = "<h2>استبدال السؤال: " + esc(cur.q) + "</h2>" +
       '<div class="ras-note">بدائل جاهزة — ' + scope + ". البديل يحل محله بنفس الموضع والدرجة بالمولّد والنموذجين المخلوطين ونموذج التصحيح، ومسافة جوابه تُحسب من حله.</div>" +
       (list.length ? list.map(function (q, k) {
         return '<button class="ras-altitem" data-ras-alt="' + k + '">' + esc(q.q) +
           "<small>" + esc(q.type) + " · " + esc(q.chapter) + (q.topic ? " · " + esc(q.topic) : "") + "</small></button>";
-      }).join("") : "<p>لا بديل بنفس النمط بالفصول الداخلة — وسّع الفصول من «توليد بسيط».</p>") +
+      }).join("") : "<p>لا بديل بنفس النمط بنفس الفصل بالبنك.</p>") +
       '<button class="ras-alt" id="rasAltClose" style="margin-top:12px">إلغاء</button>';
     $("rasAltModal").classList.add("ras-open");
     $("rasAltClose").onclick = function () { $("rasAltModal").classList.remove("ras-open"); };
@@ -667,8 +660,8 @@ const BLOOD_FALLBACK = (() => {
 
     var openBtn = document.createElement("button");
     openBtn.id = "rasOpenBtn";
-    openBtn.textContent = "ورقة أسئلة وجواب";
-    openBtn.title = "ورقة أسئلة وجواب بنفس الورقة: مجال جواب للطالب ونموذجان مخلوطان ونموذج تصحيح";
+    openBtn.textContent = "إجابة بنفس الورقة";
+    openBtn.title = "ورقة أسئلة وجواب بنفس الورقة: نفس الأسئلة التي ولّدتها تتحول بضغطة إلى ورقة بمجال جواب للطالب، ونموذجان مخلوطان ونموذج تصحيح بالحلول الجاهزة";
     document.body.appendChild(openBtn);
 
     var overlay = document.createElement("div");
@@ -686,7 +679,7 @@ const BLOOD_FALLBACK = (() => {
       '<button id="rasPrintBtn">طباعة</button>' +
       '<button id="rasPrintAllBtn">طباعة الكل</button>' +
       '<button id="rasMoreBtn" class="ras-alt">المزيد ▾</button>' +
-      '<button id="rasCloseBtn" class="ras-alt">إغلاق ✕</button></div>' +
+      '<button id="rasCloseBtn" class="ras-alt">رجوع للأسئلة كاملة</button></div>' +
       '<div class="ras-note" id="rasSummary"></div>' +
       '<div class="ras-more" id="rasMore">' +
       '<div class="ras-sharebar"><b>مشاركة وحفظ:</b>' +
@@ -763,7 +756,7 @@ const BLOOD_FALLBACK = (() => {
     $("rasModel2Btn").onclick = function () { previewAll = false; mode = "student"; selectedCopy = 1; tabUI(); render(); };
     $("rasCorrectionBtn").onclick = function () { previewAll = false; mode = "sol"; tabUI(); render(); };
     $("rasSolutionsDownload").onclick = function () {
-      if (!QS.length) { alert("لا أسئلة بعد — ولّد من «توليد بسيط» أولًا، والحلول تجهز معها."); return; }
+      if (!QS.length) { alert("لا أسئلة بعد — ولّد امتحانًا بمراحل المولّد أولًا، والحلول تجهز معها."); return; }
       var doc = sheetDocument([{copy: 0, mode: "sol"}]);
       var blob = new Blob([doc], {type: "text/html;charset=utf-8"});
       var a = document.createElement("a");
@@ -796,7 +789,7 @@ const BLOOD_FALLBACK = (() => {
         window.__raadExamDraft.setDraft(batchCopy); draft = batchCopy;
       }
       selectedForReplace.clear(); updateReplaceBtn();
-      genNote = "استُبدل " + done + " سؤالًا محددًا ببدائل من نفس النمط والفصول الداخلة" +
+      genNote = "استُبدل " + done + " سؤالًا محددًا ببدائل من نفس النمط ونفس الفصل" +
         (failed ? "، وتعذّر " + failed + " لعدم توفر بديل" : "") + ".";
       render();
     };
