@@ -1,4 +1,4 @@
-/* RaadTeacher generator: «ورقة أسئلة وجواب بنفس الورقة» (1.3.11).
+/* RaadTeacher generator: «ورقة أسئلة وجواب بنفس الورقة» (1.3.12).
    وضع داخل المولّد نفسه لا برنامج منفصل: الأسئلة من امتحان المولّد الحالي
    (window.__raadExamDraft) بمراحل توليده نفسها، والبدائل من بنكه الكامل،
    والترويسة من إعداداته. الجديد فقط: مجال جواب الطالب حسب طول الحل،
@@ -287,11 +287,12 @@
     $("rasMultVal").textContent = "×" + mult.toFixed(1);
     var ruled = $("rasRuled").checked, total = totalGrade();
     $("rasOverlay").classList.toggle("ras-preview", previewAll);
-    $("rasPreviewBtn").textContent = previewAll ? "رجوع للتعديل" : "معاينة قبل الطبع";
+    $("rasPreviewBtn").textContent = previewAll ? "رجوع" : "معاينة";
     $("rasPreviewBtn").className = previewAll ? "ras-on" : "ras-alt";
     if (!QS.length) {
       $("rasSummary").textContent = "لا أسئلة بالامتحان الحالي بعد. ولّد امتحانًا بمراحل المولّد أولًا (مرحلة/فصل/عزل موضوع/حتى موضوع/كوز/شهري)، ثم افتح هذه الورقة فتقرأ أسئلته نفسها بمجال جواب للطالب.";
-      $("rasPages").innerHTML = "";
+      $("rasPages").innerHTML = '<div class="ras-empty"><b>لا أسئلة بعد</b><span>ولّد امتحانًا بمراحل المولّد أولًا، ثم افتح هذه الورقة.</span><button id="rasEmptyClose" class="ras-alt">رجوع للمولّد</button></div>';
+      $("rasEmptyClose").onclick = function () { $("rasOverlay").classList.remove("ras-open"); };
       return;
     }
     if (previewAll) {
@@ -307,13 +308,8 @@
       fitPages(); return;
     }
     var part = pagesHTMLFor(mode, selectedCopy, mult, ruled, total);
-    $("rasSummary").textContent =
-      copyLabel() + ": نفس " + QS.length + " سؤالًا من امتحان المولّد الحالي بالضبط" +
-      (mode === "student" ? " بمواضع مخلوطة لمنع الغش" : " بالحل الكامل وموضع كل سؤال بالنموذجين") +
-      "، الدرجة الكلية " + total + "، تتوزع على " + part.pageCount + " ورقة A4 عند مضاعف ×" + mult.toFixed(1) +
-      ". اختصار الأوراق: قبل الاختصار نحو " + oldLayoutPages() + " ورقة، وبعده " + part.pageCount +
-      " ورقة عند هذا المضاعف (مجال جواب بقدر الحاجة فقط، وسؤالان قصيران جنبًا). منطق الحساب (المسافة والخلط وتوزيع الأوراق) " +
-      engine + "، والمسافة من طول الجواب النموذجي وتُعدَّل بالمنزلق أو يدويًا لكل سؤال بأزرار −/+، والمضاعف يُحفظ لكل مرحلة. " + genNote;
+    $("rasSummary").textContent = copyLabel() + " · " + QS.length + " سؤالًا · الدرجة " + total +
+      " · " + part.pageCount + " ورقة A4 · مسافة ×" + mult.toFixed(1) + (genNote ? " · " + genNote : "");
     $("rasPages").innerHTML = part.html;
     fitPages();
   }
@@ -459,8 +455,19 @@
     overlay.id = "rasOverlay";
     overlay.setAttribute("dir", "rtl");
     overlay.innerHTML =
-      '<div class="ras-controls">' +
-      "<h1>ورقة أسئلة وجواب بنفس الورقة — من امتحان المولّد الحالي</h1>" +
+      '<div class="ras-controls"><div class="ras-bar">' +
+      "<b class=\"ras-title\">ورقة أسئلة وجواب</b>" +
+      '<button id="rasModel1Btn" class="ras-on">نموذج 1</button>' +
+      '<button id="rasModel2Btn" class="ras-alt">نموذج 2</button>' +
+      '<button id="rasCorrectionBtn" class="ras-alt">التصحيح</button>' +
+      '<button id="rasShuffleBtn" class="ras-alt">خلط</button>' +
+      '<button id="rasPreviewBtn" class="ras-alt">معاينة</button>' +
+      '<button id="rasPrintBtn">طباعة</button>' +
+      '<button id="rasPrintAllBtn">طباعة الكل</button>' +
+      '<button id="rasMoreBtn" class="ras-alt">المزيد ▾</button>' +
+      '<button id="rasCloseBtn" class="ras-alt">إغلاق ✕</button></div>' +
+      '<div class="ras-note" id="rasSummary"></div>' +
+      '<div class="ras-more" id="rasMore">' +
       '<div class="ras-sharebar"><b>مشاركة وحفظ:</b>' +
       '<button id="rasShareTg" class="ras-tg">مشاركة تيليغرام</button>' +
       '<button id="rasShareWa" class="ras-wa">مشاركة واتساب</button>' +
@@ -468,7 +475,7 @@
       '<button id="rasSaveHtml" class="ras-alt">حفظ بالحاسبة/الهاتف (ملف)</button>' +
       '<button id="rasSavePdf" class="ras-alt">حفظ PDF</button>' +
       '<button id="rasReplaceSelected" class="ras-alt">استبدال الأسئلة المحددة</button>' +
-      '<span class="ras-note">الأسئلة من امتحان المولّد الحالي بمراحل توليده نفسها، بلا توليد مكرر. اضغط على أي سؤال لاختيار بديل جاهز من بنك المولّد الكامل، أو حدّد عدة أسئلة بمربع «استبدال» ثم اضغط زر الاستبدال. تيليغرام/واتساب يستقبلان نص الأسئلة لا ملفًا مرفقًا؛ لحفظ الورقة كاملة استعمل «حفظ بالحاسبة» أو «حفظ PDF» ثم أرفق الملف بنفسك.</span></div>' +
+      '<details class="ras-note"><summary>شرح الاستعمال</summary>الأسئلة من امتحان المولّد الحالي بمراحل توليده نفسها، بلا توليد مكرر. اضغط على أي سؤال لاختيار بديل جاهز من بنك المولّد الكامل، أو حدّد عدة أسئلة بمربع «استبدال» ثم اضغط زر الاستبدال. تيليغرام/واتساب يستقبلان نص الأسئلة لا ملفًا مرفقًا؛ لحفظ الورقة كاملة استعمل «حفظ بالحاسبة» أو «حفظ PDF» ثم أرفق الملف بنفسك.</details></div>' +
       '<span class="ras-ctl"><label for="rasMult">مسافة الجواب</label>' +
       '<input type="range" id="rasMult" min="0.3" max="2" step="0.1" value="0.7"><span id="rasMultVal">×0.7</span></span>' +
       '<span class="ras-ctl"><button class="ras-alt ras-small" data-ras-preset="0.5">كوز مضغوط</button>' +
@@ -483,15 +490,7 @@
       '<span class="ras-ctl"><label>الشعبة</label><input type="text" id="rasSection" style="width:64px">' +
       '<label>التاريخ</label><input type="date" id="rasDate"></span>' +
       '<span class="ras-ctl"><label><input type="checkbox" id="rasExtraPage"> ورقة إضافية فارغة</label></span>' +
-      '<span class="ras-ctl"><button id="rasModel1Btn" class="ras-on">نموذج 1</button>' +
-      '<button id="rasModel2Btn" class="ras-alt">نموذج 2</button>' +
-      '<button id="rasCorrectionBtn" class="ras-alt">نموذج التصحيح</button>' +
-      '<button id="rasShuffleBtn" class="ras-alt">خلط جديد</button></span>' +
-      '<span class="ras-ctl"><button id="rasPreviewBtn" class="ras-alt">معاينة قبل الطبع</button>' +
-      '<button id="rasPrintBtn">طباعة المعروض وحده</button>' +
-      '<button id="rasPrintAllBtn">طباعة الكل سوه</button>' +
-      '<button id="rasCloseBtn" class="ras-alt">إغلاق</button></span>' +
-      '<div class="ras-note" id="rasSummary"></div>' +
+      "</div>" +
       "</div>" +
       '<div class="ras-pages" id="rasPages"></div>' +
       '<div id="rasAltModal"><div class="ras-altbox" id="rasAltBox"></div></div>';
@@ -512,6 +511,7 @@
       });
     };
     $("rasCloseBtn").onclick = function () { overlay.classList.remove("ras-open"); };
+    $("rasMoreBtn").onclick = function () { var m = $("rasMore"); m.classList.toggle("ras-show"); this.textContent = m.classList.contains("ras-show") ? "المزيد ▴" : "المزيد ▾"; };
     $("rasMult").addEventListener("input", function () { saveMult(); render(); });
     overlay.querySelectorAll("[data-ras-preset]").forEach(function (b) {
       b.onclick = function () { $("rasMult").value = b.dataset.rasPreset; saveMult(); render(); };
