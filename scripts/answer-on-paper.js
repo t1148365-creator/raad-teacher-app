@@ -1,31 +1,79 @@
-/* RaadTeacher generator: زر الأجوبة بنفس الورقة (1.3.19).
-   إضافة واحدة فقط فوق الورقة، وكل شيء آخر يبقى بلا تغيير: نفس نمط
-   الأسئلة وترتيبها، وزر/وظيفة الحلول القديمة كما هي لا تُمسّ.
-   ضغطة الزر توسّع الورقة نفسها: تحت كل سؤال/فرع مكان جواب الطالب
-   مسطّر بمسافة مقدّرة من طول الحل، والحل ينزل فيه كاملًا مع رسمه
-   وتأشيراته كطالب حلّها، ويبقى ظاهرًا حتى يضغط زر إرجاعها طبيعية
-   فترجع الورقة طبيعية كاملة. لا قوائم ولا نماذج مخلوطة ولا توليد
-   جديد: الأسئلة والحلول من مسودة المولّد الحالية نفسها
-   (window.__raadExamDraft) وبنفس ترتيبها على الورقة. */
+/* RaadTeacher generator: أجوبة بالورقة + مميزات الورقة (1.3.20).
+   الأساس كما اعتمده raad سابقًا: زر واحد فوق الورقة يوسّع نفس
+   ورقة الأسئلة بنفس نمطها وترتيبها وترويستها، مكان جواب الطالب
+   مسطّر تحت كل فرع والحل كاملًا بمكانه، وزر يرجعها طبيعية، وزر
+   الحلول القديم والتوليد بلا أي تغيير.
+   مميزات 1.3.20 كلها على الورقة بعد التوليد ولا تمسّ التوليد:
+   مسافة يدوية لكل سؤال، طباعة الورقة المتوسعة وحدها وطباعة
+   الحلول ورقة تصحيح، نسخ مرقمة والاسم من سجلّي إن توفر على
+   الجهاز، تنبيه حد الأوراق واقتراح مسافة، خطوط مسطرة/بيضاء
+   وكثافتها، حفظ الورقة باسم واسترجاعها، ترك أي فرع، تكبير خط
+   الورقة، خلط ترتيب نفس الأسئلة والحلول تتبعها، ومعاينة قبل
+   الطباعة أو المشاركة. الأسئلة والحلول من مسودة المولّد الحالية
+   (window.__raadExamDraft) نفسها. */
 (function () {
   "use strict";
   if (window.__raadAnswerOnPaper) return;
   window.__raadAnswerOnPaper = true;
 
+  var LS_SET = "raad-aop-features-v1";
+  var LS_SAVED = "raad-aop-saved-sheets-v1";
   var on = false;
   var applying = false;
   var savedWrapHeight = null;
+  var savedTitle = null;
+  var originalOrder = null; // ترتيب المجموعات قبل الخلط (مفاتيح ثابتة)
+  var state = {
+    delta: {},        // مفتاح السؤال -> أسطر إضافية (+/-)
+    left: {},         // مفتاح الفرع -> true متروك
+    ruled: true,
+    density: 26,      // px لكل سطر: 20 كثيفة، 26 متوسطة، 32 واسعة
+    fontScale: 1,     // 1 / 1.12 / 1.25
+    spaceScale: 1,    // مقياس مسافة عام (اقتراح حد الأوراق)
+    pageLimit: 0,     // 0 بلا حد
+    copies: 1
+  };
+  try {
+    var rawSet = localStorage.getItem(LS_SET);
+    if (rawSet) {
+      var parsed = JSON.parse(rawSet);
+      for (var k in state) if (parsed[k] !== undefined) state[k] = parsed[k];
+    }
+  } catch (e) {}
+  function persist() {
+    try { localStorage.setItem(LS_SET, JSON.stringify(state)); } catch (e) {}
+  }
 
   var style = document.createElement("style");
   style.textContent = [
-    ".raad-aop-bar{display:flex;justify-content:center;margin:0 0 8px;font-family:Tahoma,'Segoe UI',system-ui,sans-serif}",
-    ".raad-aop-bar button{border:0;border-radius:999px;padding:10px 22px;font-size:15px;font-weight:800;cursor:pointer;background:#0d6e63;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.22)}",
+    ".raad-aop-bar{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;align-items:center;margin:0 0 8px;font-family:Tahoma,'Segoe UI',system-ui,sans-serif}",
+    ".raad-aop-bar button{border:0;border-radius:999px;padding:9px 18px;font-size:14px;font-weight:800;cursor:pointer;background:#0d6e63;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.22);min-height:40px}",
     ".raad-aop-bar button.raad-aop-off{background:#faf6e7;color:#0d6e63;border:1.5px solid #0d6e63}",
-    ".raad-aop{margin:4px 0 8px;padding:2px 6px 6px;border:1px dashed #9db8b2;border-radius:6px;text-indent:0;white-space:pre-wrap;overflow-wrap:anywhere;break-inside:avoid;page-break-inside:avoid;background-image:repeating-linear-gradient(to bottom,transparent 0,transparent 25px,rgba(13,110,99,.28) 25px,rgba(13,110,99,.28) 26px)}",
-    ".raad-aop .raad-aop-sol{line-height:26px}",
+    ".raad-aop-bar button.raad-aop-ghost{background:#fff;color:#0d6e63;border:1.5px solid #0d6e63;box-shadow:none;padding:8px 14px}",
+    ".raad-aop-panel{display:none;width:100%;max-height:46vh;overflow:auto;background:#fff;border:1.5px solid #0d6e63;border-radius:12px;padding:10px 12px;font-size:14px;color:#123}",
+    ".raad-aop-panel.open{display:block}",
+    ".raad-aop-panel .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}",
+    ".raad-aop-panel button{padding:7px 13px;font-size:13px;box-shadow:none}",
+    ".raad-aop-panel button[aria-pressed=true]{background:#0d6e63;color:#fff}",
+    ".raad-aop-panel button[aria-pressed=false]{background:#fff;color:#0d6e63;border:1.5px solid #0d6e63}",
+    ".raad-aop-panel input,.raad-aop-panel select{padding:7px 9px;border:1.5px solid #9db8b2;border-radius:8px;font-size:14px;max-width:170px}",
+    ".raad-aop-msg{font-weight:700;color:#0d6e63;min-height:20px}",
+    ".raad-aop-warn{font-weight:800;color:#b3261e}",
+    ".raad-aop{margin:4px 0 8px;padding:2px 6px 6px;border:1px dashed #9db8b2;border-radius:6px;text-indent:0;white-space:pre-wrap;overflow-wrap:anywhere;break-inside:avoid;page-break-inside:avoid}",
+    ".raad-aop.ruled{background-image:repeating-linear-gradient(to bottom,transparent 0,transparent calc(var(--aop-line) - 1px),rgba(13,110,99,.28) calc(var(--aop-line) - 1px),rgba(13,110,99,.28) var(--aop-line))}",
+    ".raad-aop .raad-aop-sol{line-height:var(--aop-line)}",
     ".raad-aop img{display:block;margin:4px auto;max-width:84mm;max-height:74mm;object-fit:contain;filter:grayscale(1) contrast(1.05);border:1px solid #000;padding:2px;box-sizing:border-box;background:#fff}",
     ".raad-aop .raad-aop-lbl{display:inline-block;border:1px solid #000;border-radius:999px;padding:0 7px;margin:1px 0 1px 4px;line-height:1.5;background:#fff}",
-    "@media print{.raad-aop-bar{display:none!important}.sheet-page.raad-aop-on{height:auto!important;overflow:visible!important}}"
+    ".raad-aop-ctl{display:flex;gap:4px;align-items:center;margin:0 0 2px;font-family:Tahoma,system-ui,sans-serif}",
+    ".raad-aop-ctl button{border:1.5px solid #0d6e63;background:#fff;color:#0d6e63;border-radius:999px;min-width:34px;min-height:30px;font-size:14px;font-weight:800;cursor:pointer;padding:2px 9px}",
+    ".raad-aop-left-note{font-weight:800;color:#666;margin:2px 0 6px}",
+    ".raad-aop-copy-head{display:flex;justify-content:space-between;gap:10px;font-weight:800;margin:0 0 6px;padding-bottom:4px;border-bottom:1.5px solid #000}",
+    ".raad-aop-preview{position:fixed;inset:0;z-index:99999;background:#e8e4d8;overflow:auto;padding:10px;font-family:Tahoma,system-ui,sans-serif}",
+    ".raad-aop-preview .pv-bar{position:sticky;top:0;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;background:#fff;border:1.5px solid #0d6e63;border-radius:12px;padding:8px;margin:0 auto 10px;max-width:820px}",
+    ".raad-aop-preview .pv-bar button{border:0;border-radius:999px;padding:9px 18px;font-size:14px;font-weight:800;cursor:pointer;background:#0d6e63;color:#fff;min-height:40px}",
+    ".raad-aop-preview .pv-sheet{margin:0 auto 14px;box-shadow:0 2px 14px rgba(0,0,0,.25)}",
+    ".raad-aop-student .raad-aop-sol{visibility:hidden}",
+    "@media print{.raad-aop-bar,.raad-aop-ctl{display:none!important}.sheet-page.raad-aop-on{height:auto!important;overflow:visible!important}.raad-aop-preview{position:static;overflow:visible;padding:0;background:#fff}.raad-aop-preview .pv-bar{display:none!important}.raad-aop-preview .pv-sheet{box-shadow:none;margin:0}}"
   ].join("\n");
   document.head.appendChild(style);
 
@@ -35,7 +83,6 @@
     });
   }
   function textHtml(s) {
-    // جداول الحل بصيغة |...| تُرسم بدالة الورقة نفسها إن توفرت.
     if (window.__raadItemHtml) {
       try { return window.__raadItemHtml(String(s || ""), esc); } catch (e) {}
     }
@@ -57,17 +104,34 @@
   function previewSheet() {
     var sheets = document.querySelectorAll(".sheet-page");
     for (var i = 0; i < sheets.length; i++) {
-      if (!sheets[i].closest(".print-root")) return sheets[i];
+      if (!sheets[i].closest(".print-root") && !sheets[i].closest(".raad-aop-preview")) return sheets[i];
     }
     return null;
   }
+  function hash(s) {
+    var h = 0;
+    s = String(s || "");
+    for (var i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+  }
+  function itemKey(item) { return "q" + hash(item.q); }
+  function branchKey(group, branch) {
+    var first = (branch.items || []).filter(function (it) { return String(it.q || "").trim(); })[0];
+    return "b" + hash((group.kind || "") + "|" + (branch.instruction || "") + "|" + (first ? first.q : ""));
+  }
+  function groupKey(group) {
+    var first = null;
+    (group.branches || []).forEach(function (b) {
+      (b.items || []).forEach(function (it) { if (!first && String(it.q || "").trim()) first = it; });
+    });
+    return "g" + hash((group.kind || "") + "|" + (first ? first.q : ""));
+  }
+
   function isDrawing(item, group) {
     return (group && group.kind === "رسم") || String(item.type || "").indexOf("رسم") !== -1;
   }
   function imageSrc(item) {
     if (item.imageUrl) return item.imageUrl;
-    // على الويب تُفصل الرسومات ملفاتٍ كسولة بهذا الاسم وقت البناء؛
-    // إن لم توجد (نسخة مستقلة) يختفي الرسم وتبقى التأشيرات نصًا كاملة.
     if (item.image) return "./assets/gen-" + item.image + ".jpg";
     return "";
   }
@@ -100,18 +164,15 @@
     if (!sol) return "<div><b>يحتاج حلًا</b></div>";
     return "<div><b>الجواب:</b> " + textHtml(sol) + "</div>";
   }
-  // مسافة مكان الجواب مقدّرة من طول الحل: أسطر مسطّرة تكفيه وزيادة،
-  // والرسم يأخذ مساحته. الحد الأدنى فقط؛ الكتلة تتمدد إن طال الحل فلا يُقصّ.
   function estimateLines(item, group, fullWidth) {
     var len = String(item.a || item.drawingNote || "").length;
-    var charsPerLine = fullWidth ? 72 : 36;
-    var lines = Math.ceil(len / charsPerLine) + 1 + 2; // سطران فارغان إضافيان
+    var charsPerLine = (fullWidth ? 72 : 36) / state.fontScale;
+    var lines = Math.ceil(len / charsPerLine) + 1 + 2;
     if (isDrawing(item, group)) lines += 9;
-    return Math.max(2, Math.min(lines, 40));
+    lines = Math.round(lines * state.spaceScale) + (state.delta[itemKey(item)] || 0);
+    return Math.max(2, Math.min(lines, 60));
   }
   function adjustWrapHeight(sheet) {
-    // الورقة المعروضة داخل غلاف مقاس بمقياس ثابت؛ بعد التوسيع نطيل
-    // الغلاف بنفس المقياس حتى لا تُقصّ الورقة، ونعيده عند الإخفاء.
     var scaleDiv = sheet.parentElement;
     var wrap = scaleDiv && scaleDiv.parentElement;
     if (!wrap || !sheet.offsetHeight) return;
@@ -127,17 +188,19 @@
     savedWrapHeight = null;
   }
   function clearBlocks(sheet) {
-    var blocks = (sheet || document).querySelectorAll(".raad-aop");
+    var blocks = (sheet || document).querySelectorAll(".raad-aop,.raad-aop-left-note");
     for (var i = 0; i < blocks.length; i++) blocks[i].remove();
-    if (sheet) sheet.classList.remove("raad-aop-on");
+    if (sheet) {
+      sheet.classList.remove("raad-aop-on");
+      sheet.style.removeProperty("--aop-line");
+      sheet.style.fontSize = "";
+    }
   }
   function norm(s) { return String(s || "").replace(/\s+/g, " ").trim(); }
   function modelIndex(model) {
     var draft = readDraft();
     return draft && Array.isArray(draft.models) ? draft.models.indexOf(model) : 0;
   }
-  // ورقة الطباعة قد تعرض النموذج النشط وحده أو الدورين معًا؛ نطابق
-  // نموذجها بنص أول نقطة فيها حتى لا تنزل أجوبة دور على ورقة دور آخر.
   function modelForSheet(sheet, orderIndex) {
     var draft = readDraft();
     if (!draft || !Array.isArray(draft.models) || !draft.models.length) return null;
@@ -157,12 +220,37 @@
     }
     return draft.models[orderIndex] || activeModel();
   }
-  function apply(sheet, model) {
+  function ctlRow(item, group, branch) {
+    var row = document.createElement("div");
+    row.className = "raad-aop-ctl no-print";
+    var minus = document.createElement("button");
+    minus.type = "button"; minus.textContent = "− مسافة"; minus.title = "تقليل مسافة هذا السؤال";
+    var plus = document.createElement("button");
+    plus.type = "button"; plus.textContent = "+ مسافة"; plus.title = "زيادة مسافة هذا السؤال";
+    var leave = document.createElement("button");
+    leave.type = "button"; leave.textContent = "ترك هذا الفرع";
+    minus.addEventListener("click", function () { bumpDelta(item, -1); });
+    plus.addEventListener("click", function () { bumpDelta(item, 1); });
+    leave.addEventListener("click", function () {
+      state.left[branchKey(group, branch)] = true; persist(); refresh();
+    });
+    row.appendChild(minus); row.appendChild(plus); row.appendChild(leave);
+    return row;
+  }
+  function bumpDelta(item, d) {
+    var key = itemKey(item);
+    state.delta[key] = Math.max(-10, Math.min(20, (state.delta[key] || 0) + d));
+    persist(); refresh();
+  }
+  function apply(sheet, model, withControls) {
     if (!sheet || !model) return 0;
     if (sheet.getAttribute("data-mode") !== "questions") { clearBlocks(sheet); return 0; }
     applying = true;
     clearBlocks(sheet);
+    sheet.style.setProperty("--aop-line", state.density + "px");
+    if (state.fontScale !== 1) sheet.style.fontSize = Math.round(16 * state.fontScale) + "px";
     var placed = 0;
+    var leftDone = {};
     var sels = sheet.querySelectorAll('[data-sheet-sel^="item-"]');
     for (var i = 0; i < sels.length; i++) {
       var m = /^item-(\d+)-(\d+)-(\d+)$/.exec(sels[i].getAttribute("data-sheet-sel") || "");
@@ -173,12 +261,33 @@
       if (!item || !String(item.q || "").trim()) continue;
       var cell = sels[i].closest(".sheet-item") || sels[i].parentElement;
       if (!cell) continue;
+      var bk = branchKey(group, branch);
+      if (state.left[bk]) {
+        if (!leftDone[bk]) {
+          leftDone[bk] = true;
+          var note = document.createElement("div");
+          note.className = "raad-aop-left-note";
+          var undo = document.createElement("button");
+          undo.type = "button"; undo.className = "no-print";
+          undo.textContent = "إلغاء الترك";
+          undo.style.cssText = "border:1.5px solid #0d6e63;background:#fff;color:#0d6e63;border-radius:999px;padding:2px 12px;font-weight:800;cursor:pointer;margin-right:8px";
+          (function (key) { undo.addEventListener("click", function () { delete state.left[key]; persist(); refresh(); }); })(bk);
+          note.textContent = "متروك";
+          note.appendChild(undo);
+          cell.appendChild(note);
+        }
+        continue;
+      }
       var fullWidth = cell.style.width === "100%";
       var block = document.createElement("div");
-      block.className = "raad-aop";
+      block.className = "raad-aop" + (state.ruled ? " ruled" : "");
       block.setAttribute("dir", "rtl");
-      block.style.minHeight = (estimateLines(item, group, fullWidth) * 26) + "px";
-      block.innerHTML = '<div class="raad-aop-sol">' + solutionHtml(item, group) + "</div>";
+      block.style.minHeight = (estimateLines(item, group, fullWidth) * state.density) + "px";
+      if (withControls) block.appendChild(ctlRow(item, group, branch));
+      var sol = document.createElement("div");
+      sol.className = "raad-aop-sol";
+      sol.innerHTML = solutionHtml(item, group);
+      block.appendChild(sol);
       var img = block.querySelector("img");
       if (img) img.addEventListener("load", function () { if (on) adjustWrapHeight(sheet); });
       cell.appendChild(block);
@@ -193,7 +302,7 @@
   function signature(model) {
     model = model || activeModel();
     if (!model) return "";
-    var h = 0, s = String(modelIndex(model)) + "|";
+    var h = 0, s = String(modelIndex(model)) + "|" + JSON.stringify(state);
     (model.groups || []).forEach(function (g) {
       (g.branches || []).forEach(function (b) {
         (b.items || []).forEach(function (it) { s += (it.q || "") + "" + (it.a || "") + ""; });
@@ -202,28 +311,31 @@
     for (var i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
     return "s" + (h >>> 0).toString(36) + ":" + s.length;
   }
-  var savedTitle = null;
   function applyAll() {
     var sheets = document.querySelectorAll(".sheet-page");
     var printOrder = 0, total = 0;
     for (var i = 0; i < sheets.length; i++) {
+      if (sheets[i].closest(".raad-aop-preview")) continue;
       if (sheets[i].getAttribute("data-mode") !== "questions") { clearBlocks(sheets[i]); continue; }
       var model = modelForSheet(sheets[i], printOrder);
-      if (sheets[i].closest(".print-root")) printOrder++;
-      total += apply(sheets[i], model);
+      var inPrint = !!sheets[i].closest(".print-root");
+      if (inPrint) printOrder++;
+      total += apply(sheets[i], model, !inPrint);
     }
-    // طباعة المتصفح/حفظ PDF منها يخرج الورقة المتوسعة نفسها، واسم
-    // الملف المقترح من عنوان الصفحة: «أجوبة بالورقة» ما دامت مفعّلة.
     if (savedTitle === null) savedTitle = document.title;
     document.title = "أجوبة بالورقة";
+    updatePageInfo();
     return total;
   }
   function clearAll() {
     var sheets = document.querySelectorAll(".sheet-page");
-    for (var i = 0; i < sheets.length; i++) clearBlocks(sheets[i]);
+    for (var i = 0; i < sheets.length; i++) {
+      if (!sheets[i].closest(".raad-aop-preview")) clearBlocks(sheets[i]);
+    }
     restoreWrapHeight(previewSheet());
     if (savedTitle !== null) { document.title = savedTitle; savedTitle = null; }
   }
+  function refresh() { if (on) applyAll(); syncPanel(); }
   function filledCount() {
     var model = activeModel();
     if (!model) return 0;
@@ -235,7 +347,225 @@
     });
     return n;
   }
-  var bar = null, btn = null, flashTimer = null, flashUntil = 0;
+  // عدد الأوراق التقديري من ارتفاع الورقة المتوسعة (A4 = 1122.5px عند 96dpi)
+  function estPages() {
+    var sheet = previewSheet();
+    if (!sheet) return 0;
+    var h = sheet.offsetHeight;
+    if (!h) { // بلا تخطيط مقاس: تقدير من مجموع مساحات الأجوبة
+      h = 220;
+      var blocks = sheet.querySelectorAll(".raad-aop");
+      for (var i = 0; i < blocks.length; i++) h += parseInt(blocks[i].style.minHeight, 10) || 0;
+    }
+    return Math.max(1, Math.ceil(h / 1122.5));
+  }
+
+  // أسماء سجلّي قراءة فقط إن توفرت على نفس الجهاز/الأصل (RaadTeacher).
+  function sijilliNames() {
+    try {
+      var raw = localStorage.getItem("sijilli-portable-v1");
+      if (!raw) return null;
+      var data = JSON.parse(raw);
+      var draft = readDraft();
+      var grade = draft && draft.grade;
+      var classes = data.classes || data;
+      var rows = classes && (classes[grade] || classes[String(grade)]);
+      if (!Array.isArray(rows)) return null;
+      var names = rows.map(function (r) {
+        return String((r && (r.name || r.student || r[0])) || "").trim();
+      }).filter(Boolean);
+      return names.length ? names : null;
+    } catch (e) { return null; }
+  }
+  function expandedClone(studentBlank, copyNo, studentName) {
+    var sheet = previewSheet();
+    if (!sheet) return null;
+    var clone = sheet.cloneNode(true);
+    clone.classList.add("pv-sheet");
+    clone.style.height = "auto";
+    clone.style.overflow = "visible";
+    clone.style.width = "210mm";
+    clone.style.maxWidth = "100%";
+    clone.style.margin = "0 auto 14px";
+    var ctls = clone.querySelectorAll(".raad-aop-ctl,.no-print");
+    for (var i = 0; i < ctls.length; i++) ctls[i].remove();
+    if (studentBlank) clone.classList.add("raad-aop-student");
+    if (copyNo) {
+      var head = document.createElement("div");
+      head.className = "raad-aop-copy-head";
+      head.innerHTML = "<span>الاسم: " + esc(studentName || "........................") +
+        "</span><span>نسخة " + copyNo + "</span>";
+      clone.insertBefore(head, clone.firstChild);
+    }
+    return clone;
+  }
+  function printClones(clones, title) {
+    var old = document.querySelector(".raad-aop-print-overlay");
+    if (old) old.remove();
+    var overlay = document.createElement("div");
+    overlay.className = "print-overlay raad-aop-print-overlay";
+    overlay.setAttribute("dir", "rtl");
+    clones.forEach(function (c, i) {
+      if (i > 0) c.style.breakBefore = "page";
+      overlay.appendChild(c);
+    });
+    document.body.appendChild(overlay);
+    var prevTitle = document.title;
+    if (title) document.title = title;
+    var cleanup = function () {
+      overlay.remove();
+      document.title = prevTitle;
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+    setTimeout(function () { window.print(); setTimeout(cleanup, 60000); }, 60);
+  }
+  function sheetText() {
+    var model = activeModel();
+    if (!model) return "";
+    var lines = [];
+    (model.groups || []).forEach(function (g, gi) {
+      (g.branches || []).forEach(function (b) {
+        if (state.left[branchKey(g, b)]) return;
+        lines.push("س" + (gi + 1) + " " + (b.instruction || ""));
+        (b.items || []).forEach(function (it, ii) {
+          if (String(it.q || "").trim()) lines.push((ii + 1) + ") " + it.q);
+        });
+      });
+    });
+    return lines.join("\n");
+  }
+  function shareSheet() {
+    var text = sheetText();
+    var title = "أسئلة الأحياء — أجوبة بالورقة";
+    if (navigator.share) {
+      return navigator.share({ title: title, text: text }).then(function () {
+        msg("تمت المشاركة ✓ (نص الأسئلة؛ للملف: تحميل PDF ثم إرفاقه)");
+      }).catch(function () { msg("أُلغيت المشاركة"); });
+    }
+    var url = "https://wa.me/?text=" + encodeURIComponent(text);
+    window.open(url, "_blank");
+    msg("فتحت واتساب بنص الأسئلة؛ للملف: تحميل PDF ثم إرفاقه");
+    return Promise.resolve();
+  }
+  function shuffleQuestions(restore) {
+    var host = window.__raadExamDraft;
+    var draft = readDraft();
+    if (!host || !host.setDraft || !draft || !Array.isArray(draft.models)) {
+      msg("الخلط غير متاح هنا", true); return;
+    }
+    var idx = draft.activeModel || 0;
+    var model = draft.models[idx];
+    if (!model || !Array.isArray(model.groups) || model.groups.length < 2) {
+      msg("ولّد الأسئلة أولًا", true); return;
+    }
+    if (!originalOrder) originalOrder = model.groups.map(groupKey);
+    var groups = model.groups.slice();
+    if (restore) {
+      groups.sort(function (a, b) {
+        return originalOrder.indexOf(groupKey(a)) - originalOrder.indexOf(groupKey(b));
+      });
+    } else {
+      for (var i = groups.length - 1; i > 0; i--) {
+        var j = Math.floor(Math.random() * (i + 1));
+        var t = groups[i]; groups[i] = groups[j]; groups[j] = t;
+      }
+    }
+    var models = draft.models.slice();
+    models[idx] = Object.assign({}, model, { groups: groups });
+    host.setDraft(Object.assign({}, draft, { models: models }));
+    msg(restore ? "رجع الترتيب الأصلي" : "خُلط ترتيب نفس الأسئلة والحلول تتبعها");
+    setTimeout(refresh, 250);
+  }
+  function savedSheets() {
+    try { return JSON.parse(localStorage.getItem(LS_SAVED) || "{}"); } catch (e) { return {}; }
+  }
+  function saveNamed(name) {
+    name = String(name || "").trim();
+    if (!name) { msg("اكتب اسم الورقة أولًا", true); return false; }
+    var draft = readDraft();
+    if (!draft) { msg("لا ورقة لحفظها", true); return false; }
+    var all = savedSheets();
+    all[name] = { at: Date.now(), draft: draft, state: JSON.parse(JSON.stringify(state)), originalOrder: originalOrder };
+    try {
+      localStorage.setItem(LS_SAVED, JSON.stringify(all));
+      var back = savedSheets()[name];
+      if (!back || !back.draft) throw new Error("readback");
+    } catch (e) { msg("فشل الحفظ: تخزين المتصفح محظور أو ممتلئ", true); return false; }
+    msg("حُفظت «" + name + "» وتبقى بعد إغلاق الصفحة ✓");
+    syncPanel();
+    return true;
+  }
+  function restoreNamed(name) {
+    var rec = savedSheets()[name];
+    if (!rec) { msg("لا محفوظة بهذا الاسم", true); return false; }
+    var host = window.__raadExamDraft;
+    if (!host || !host.setDraft) { msg("الاسترجاع غير متاح هنا", true); return false; }
+    state = Object.assign(state, rec.state || {});
+    originalOrder = rec.originalOrder || null;
+    persist();
+    host.setDraft(rec.draft);
+    if (!on) { on = true; setLabel(); }
+    setTimeout(function () { refresh(); msg("استرجعت «" + name + "» بنفس المسافات ✓"); }, 250);
+    return true;
+  }
+  function openPreview() {
+    if (!on) { on = true; setLabel(); applyAll(); }
+    var old = document.querySelector(".raad-aop-preview");
+    if (old) old.remove();
+    var pv = document.createElement("div");
+    pv.className = "raad-aop-preview";
+    pv.setAttribute("dir", "rtl");
+    var bar = document.createElement("div");
+    bar.className = "pv-bar";
+    function pvBtn(label, fn) {
+      var b = document.createElement("button");
+      b.type = "button"; b.textContent = label;
+      b.addEventListener("click", fn);
+      bar.appendChild(b);
+      return b;
+    }
+    pvBtn("طباعة ورقة الطالب", function () {
+      var c = expandedClone(true); if (c) printClones([c], "ورقة الطالب");
+    });
+    pvBtn("طباعة الحلول (تصحيح)", function () {
+      var c = expandedClone(false); if (c) printClones([c], "ورقة التصحيح");
+    });
+    pvBtn("تحميل PDF", function () {
+      var c = expandedClone(true); if (c) printClones([c], "ورقة الطالب");
+    });
+    pvBtn("مشاركة", shareSheet);
+    pvBtn("إغلاق ورجوع للتعديل", function () { pv.remove(); });
+    pv.appendChild(bar);
+    var clone = expandedClone(false);
+    if (clone) pv.appendChild(clone);
+    document.body.appendChild(pv);
+    pv.scrollTop = 0;
+  }
+
+  var bar = null, btn = null, panel = null, msgEl = null, pageEl = null;
+  var flashTimer = null, flashUntil = 0;
+  function msg(text, bad) {
+    if (!msgEl) return;
+    msgEl.textContent = text || "";
+    msgEl.className = "raad-aop-msg" + (bad ? " raad-aop-warn" : "");
+  }
+  function updatePageInfo() {
+    if (!pageEl) return;
+    var pages = estPages();
+    var text = pages ? "الأوراق التقديرية: " + pages : "";
+    if (state.pageLimit > 0 && pages > state.pageLimit) {
+      var suggest = Math.max(0.4, Math.floor((state.pageLimit / pages) * state.spaceScale * 20) / 20);
+      text += " — تجاوزت حد " + state.pageLimit + " أوراق. مسافة مقترحة: ×" + suggest.toFixed(2);
+      pageEl.dataset.suggest = suggest;
+    } else {
+      delete pageEl.dataset.suggest;
+    }
+    pageEl.textContent = text;
+    pageEl.className = "raad-aop-msg" + (state.pageLimit > 0 && pages > state.pageLimit ? " raad-aop-warn" : "");
+    var applyBtn = panel && panel.querySelector("[data-aop-apply-suggest]");
+    if (applyBtn) applyBtn.style.display = pageEl.dataset.suggest ? "" : "none";
+  }
   function setLabel() {
     if (!btn || Date.now() < flashUntil) return;
     btn.textContent = on ? "إرجاع الورقة طبيعية" : "تحويل إلى أجوبة بالورقة";
@@ -255,18 +585,158 @@
     if (on) applyAll();
     else clearAll();
   }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function pBtn(label, fn, pressed) {
+    var b = el("button", "", label);
+    b.type = "button";
+    if (pressed !== undefined) b.setAttribute("aria-pressed", pressed ? "true" : "false");
+    b.addEventListener("click", fn);
+    return b;
+  }
+  function buildPanel() {
+    panel = el("div", "raad-aop-panel no-print");
+    panel.setAttribute("dir", "rtl");
+    var r1 = el("div", "row");
+    r1.appendChild(pBtn("معاينة قبل الطباعة أو المشاركة", openPreview));
+    r1.appendChild(pBtn("طباعة ورقة الطالب", function () {
+      var c = expandedClone(true); if (c) printClones([c], "ورقة الطالب");
+    }));
+    r1.appendChild(pBtn("طباعة الحلول (تصحيح)", function () {
+      var c = expandedClone(false); if (c) printClones([c], "ورقة التصحيح");
+    }));
+    r1.appendChild(pBtn("تحميل PDF", function () {
+      var c = expandedClone(true); if (c) printClones([c], "ورقة الطالب");
+    }));
+    r1.appendChild(pBtn("مشاركة", shareSheet));
+    panel.appendChild(r1);
+
+    var r2 = el("div", "row");
+    r2.appendChild(el("span", "", "المساحات:"));
+    r2.appendChild(pBtn("خطوط مسطرة", function () { state.ruled = true; persist(); refresh(); }, state.ruled));
+    r2.appendChild(pBtn("فراغ أبيض", function () { state.ruled = false; persist(); refresh(); }, !state.ruled));
+    [[32, "واسعة"], [26, "متوسطة"], [20, "كثيفة"]].forEach(function (d) {
+      r2.appendChild(pBtn(d[1], function () { state.density = d[0]; persist(); refresh(); }, state.density === d[0]));
+    });
+    panel.appendChild(r2);
+
+    var r3 = el("div", "row");
+    r3.appendChild(el("span", "", "خط الورقة:"));
+    [[1, "اعتيادي"], [1.12, "أكبر"], [1.25, "كبير"]].forEach(function (f) {
+      r3.appendChild(pBtn(f[1], function () { state.fontScale = f[0]; persist(); refresh(); }, state.fontScale === f[0]));
+    });
+    r3.appendChild(pBtn("خلط ترتيب الأسئلة", function () { shuffleQuestions(false); }));
+    r3.appendChild(pBtn("الترتيب الأصلي", function () { shuffleQuestions(true); }));
+    panel.appendChild(r3);
+
+    var r4 = el("div", "row");
+    r4.appendChild(el("span", "", "حد الأوراق:"));
+    var limitIn = el("input"); limitIn.type = "number"; limitIn.min = "0"; limitIn.max = "30";
+    limitIn.value = state.pageLimit || ""; limitIn.placeholder = "بلا حد";
+    limitIn.addEventListener("change", function () {
+      state.pageLimit = Math.max(0, parseInt(limitIn.value, 10) || 0); persist(); updatePageInfo();
+    });
+    r4.appendChild(limitIn);
+    var applySuggest = pBtn("تطبيق المسافة المقترحة", function () {
+      var s = parseFloat(pageEl.dataset.suggest || "0");
+      if (s > 0) { state.spaceScale = s; persist(); refresh(); msg("طُبقت مسافة ×" + s.toFixed(2)); }
+    });
+    applySuggest.setAttribute("data-aop-apply-suggest", "1");
+    applySuggest.style.display = "none";
+    r4.appendChild(applySuggest);
+    r4.appendChild(pBtn("مسافة اعتيادية ×1", function () {
+      state.spaceScale = 1; persist(); refresh();
+    }));
+    panel.appendChild(r4);
+    pageEl = el("div", "raad-aop-msg");
+    panel.appendChild(pageEl);
+
+    var r5 = el("div", "row");
+    r5.appendChild(el("span", "", "نسخ مرقمة:"));
+    var copiesIn = el("input"); copiesIn.type = "number"; copiesIn.min = "1"; copiesIn.max = "200";
+    copiesIn.value = state.copies;
+    copiesIn.addEventListener("change", function () {
+      state.copies = Math.max(1, Math.min(200, parseInt(copiesIn.value, 10) || 1)); persist();
+    });
+    r5.appendChild(copiesIn);
+    r5.appendChild(pBtn("طباعة النسخ", function () {
+      var names = sijilliNames();
+      var clones = [];
+      for (var i = 1; i <= state.copies; i++) {
+        var c = expandedClone(true, i, names && names[i - 1]);
+        if (c) clones.push(c);
+      }
+      if (clones.length) {
+        printClones(clones, "نسخ مرقمة");
+        msg(names ? "النسخ بأسماء سجلّي ✓" : "النسخ بخط اسم فارغ (أسماء سجلّي غير متوفرة هنا)");
+      }
+    }));
+    panel.appendChild(r5);
+
+    var r6 = el("div", "row");
+    var nameIn = el("input"); nameIn.type = "text"; nameIn.placeholder = "اسم الورقة للحفظ";
+    r6.appendChild(nameIn);
+    r6.appendChild(pBtn("حفظ الورقة باسم", function () { saveNamed(nameIn.value); }));
+    var sel = el("select");
+    sel.setAttribute("data-aop-saved", "1");
+    r6.appendChild(sel);
+    r6.appendChild(pBtn("استرجاع", function () { if (sel.value) restoreNamed(sel.value); }));
+    r6.appendChild(pBtn("حذف المحفوظة", function () {
+      if (!sel.value) return;
+      var all = savedSheets(); delete all[sel.value];
+      try { localStorage.setItem(LS_SAVED, JSON.stringify(all)); } catch (e) {}
+      msg("حُذفت «" + sel.value + "»"); syncPanel();
+    }));
+    panel.appendChild(r6);
+
+    msgEl = el("div", "raad-aop-msg");
+    panel.appendChild(msgEl);
+    var hint = el("div", "", "مسافة كل سؤال وحده: زرا −/+ بجانبه على الورقة، وزر «ترك هذا الفرع» بجانبه أيضًا.");
+    hint.style.cssText = "color:#555;font-size:13px";
+    panel.appendChild(hint);
+    return panel;
+  }
+  function syncPanel() {
+    if (!panel) return;
+    var sel = panel.querySelector("[data-aop-saved]");
+    if (sel) {
+      var names = Object.keys(savedSheets());
+      var cur = sel.value;
+      sel.innerHTML = "";
+      var empty = el("option", "", names.length ? "أوراق محفوظة…" : "لا أوراق محفوظة");
+      empty.value = "";
+      sel.appendChild(empty);
+      names.forEach(function (n) {
+        var o = el("option", "", n); o.value = n; sel.appendChild(o);
+      });
+      sel.value = cur;
+    }
+    updatePageInfo();
+  }
   function ensureBar() {
     var sheet = previewSheet();
     if (!sheet) return;
     if (bar && bar.isConnected && btn) { setLabel(); return; }
-    bar = document.createElement("div");
-    bar.className = "raad-aop-bar no-print";
-    btn = document.createElement("button");
+    bar = el("div", "raad-aop-bar no-print");
+    bar.setAttribute("dir", "rtl");
+    btn = el("button", "");
     btn.type = "button";
     btn.addEventListener("click", onClick);
     bar.appendChild(btn);
+    var more = el("button", "raad-aop-ghost", "المزيد: طباعة ونسخ وحفظ");
+    more.type = "button";
+    more.addEventListener("click", function () {
+      if (!on) { onClick(); if (!on) return; }
+      panel.classList.toggle("open");
+      syncPanel();
+    });
+    bar.appendChild(more);
+    bar.appendChild(buildPanel());
     setLabel();
-    // فوق الورقة مباشرة: قبل حاوية المعاينة الحاملة للورقة.
     var host = sheet;
     while (host.parentElement && host.parentElement !== document.body &&
            String(host.className || "").indexOf("bg-stone-200") === -1) {
@@ -281,16 +751,14 @@
     if (!on) return;
     var sheet = previewSheet();
     if (!sheet) return;
-    // يبقى ظاهرًا ولا يختفي من نفسه: إن أعاد البرنامج رسم الورقة
-    // (توليد جديد/تبديل دور/تعديل) نعيد التحويل على الورقة الجديدة،
-    // وفي وضع الحلول القديم لا نضيف شيئًا فوق حلوله.
     if (sheet.getAttribute("data-mode") !== "questions") {
       if (sheet.querySelector(".raad-aop")) clearBlocks(sheet);
       return;
     }
     var expected = filledCount();
     var present = sheet.querySelectorAll(".raad-aop").length;
-    if (expected > 0 && (present === 0 || sheet.getAttribute("data-raad-aop-sig") !== signature())) applyAll();
+    var leftCount = Object.keys(state.left).length;
+    if (expected > 0 && (present === 0 && leftCount === 0 || sheet.getAttribute("data-raad-aop-sig") !== signature())) applyAll();
     else if (present > 0) adjustWrapHeight(sheet);
   }
   var timer = null;
@@ -299,6 +767,21 @@
     timer = setTimeout(ensure, 150);
   });
   window.addEventListener("beforeprint", function () { if (on) applyAll(); });
+  // خطاف فحص داخلي (لا واجهة): يتيح التحقق الآلي من كل ميزة.
+  window.__raadAopTest = {
+    state: function () { return state; },
+    isOn: function () { return on; },
+    toggle: onClick,
+    refresh: refresh,
+    estPages: estPages,
+    shuffle: shuffleQuestions,
+    saveNamed: saveNamed,
+    restoreNamed: restoreNamed,
+    openPreview: openPreview,
+    shareSheet: shareSheet,
+    sijilliNames: sijilliNames,
+    sheetText: sheetText
+  };
   function start() {
     if (!document.body) { setTimeout(start, 100); return; }
     observer.observe(document.body, { childList: true, subtree: true });
