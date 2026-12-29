@@ -293,7 +293,7 @@ jobs:
           lines = []
 
           def check(label, ok, detail=""):
-              lines.append(f"{'PASS' if ok else 'FAIL'} {label} {detail}".strip())
+              lines.append(f"{'PASS' if ok else 'FAIL'} {label} {detail}".strip()); print("check:", lines[-1], flush=True)
               # Written after every check, so a later failure cannot erase the
               # evidence of what already passed.
               with open("ipa-report.txt", "w") as handle:
@@ -343,12 +343,12 @@ jobs:
           lp = z.read(app + "lesson-plan.html").decode("utf-8")
           bank = json.loads(re.search(r'window\.__BIOLOGY_STANDALONE__=(\{.*?\});?\s*</script>', gen, re.S).group(1))
           q = bank["questions"]
-          check("generator 1.3.6", "1.3.6" in gen)
+          check("generator 1.3.10", "1.3.10" in gen and "singleTopics" in gen and "موضوع واحد فقط (عزل)" in gen)
           check("question bank", len(q) == 5933, str(len(q)))
           check("zero unsolved", sum(1 for x in q if x.get("needsAnswer")) == 0
                 and sum(1 for x in q if not str(x.get("a") or "").strip()) == 0)
           check("generator zero missing ./assets/", "./assets/" not in gen and gen.count("data:image/jpeg;base64,") >= 44)
-          check("sijilli 1.2.3 buttons", "btn-telegram-publish" in sij and "مشاركة (واتساب وغيره)" in sij)
+          check("sijilli 1.2.12 buttons", "الإصدار 1.2.12" in sij and 'content="1.2.12"' in sij and "btn-telegram-publish" in sij and "مشاركة (واتساب وغيره)" in sij)
           check("sijilli excel & 5MB guards", 'vertical="middle"' not in sij and "excelSheetName" in sij and "MAX_IMPORT_BYTES" in sij and 'content="1.2.3"' in sij)
           check("sijilli import keeps empty cells", "gradeCells" in sij and "splitCells" in sij)
           check("lesson-plan marker", "الخطة اليومية والسنوية" in lp and "annualFiles" in lp and "@hatch/space-sdk" not in lp)
@@ -422,7 +422,7 @@ jobs:
 
       - name: Publish release
         id: publish
-        if: success()
+        if: success() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -431,7 +431,7 @@ jobs:
 
       - name: Sync AltStore source size
         id: altstore
-        if: success()
+        if: success() && github.ref == 'refs/heads/main'
         run: |
           python3 - <<'PY'
           import json, os
@@ -460,7 +460,7 @@ jobs:
           PY
 
       - name: Record build status
-        if: always()
+        if: always() && github.ref == 'refs/heads/main'
         env:
           PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
           ALTSTORE_OUTCOME: ${{ steps.altstore.outcome }}
