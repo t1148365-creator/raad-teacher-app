@@ -1,0 +1,346 @@
+namespace core
+
+pub fn greet() -> str {
+    "hello from core\n"
+}
+
+priv fn ceil_div(a: i64, b: i64) -> i64 {
+    if a <= 0 {
+        0
+    } else {
+        (a + b - 1) / b
+    }
+}
+
+priv fn round_div_pos(num: i64, den: i64) -> i64 {
+    if num <= 0 {
+        0
+    } else {
+        (2 * num + den) / (2 * den)
+    }
+}
+
+@overflow(wrap)
+priv fn mix64(seed: u64, idx: u64) -> u64 {
+    let x: u64 = seed ^ (idx * 0x9E3779B97F4A7C15u64)
+    x = x + 0x9E3779B97F4A7C15u64
+    x = (x ^ (x >> 30u64)) * 0xBF58476D1CE4E5B9u64
+    x = (x ^ (x >> 27u64)) * 0x94D049BB133111EBu64
+    x ^ (x >> 31u64)
+}
+
+@export("base_lines")
+pub fn base_lines(ans_len: i64, ty: i64, enum_n: i64, cmp_rows: i64, draw_n: i64) -> i64 {
+    if ty == 1 {
+        draw_n
+    } else if ty == 2 {
+        1
+    } else {
+        let lines: i64 = ceil_div(ans_len, 98)
+        if ty == 3 {
+            lines = std.num.max(lines, enum_n)
+        }
+        if cmp_rows > 0 {
+            lines = std.num.max(lines, cmp_rows * 2)
+        }
+        std.num.clamp(lines, 2, 20)
+    }
+}
+
+@export("enum_clamp")
+pub fn enum_clamp(parts: i64) -> i64 {
+    std.num.clamp(parts, 3, 10)
+}
+
+@export("draw_auto")
+pub fn draw_auto(labels: i64) -> i64 {
+    if labels >= 5 {
+        11
+    } else if labels >= 3 {
+        8
+    } else {
+        6
+    }
+}
+
+@export("draw_size")
+pub fn draw_size(code: i64) -> i64 {
+    if code == 1 {
+        6
+    } else if code == 2 {
+        8
+    } else if code == 3 {
+        11
+    } else {
+        8
+    }
+}
+
+@export("space_mm")
+pub fn space_mm(lines: i64, mult_milli: i64, manual_milli: i64) -> i64 {
+    if lines <= 0 || mult_milli <= 0 || manual_milli <= 0 {
+        0
+    } else {
+        let num: i64 = lines * 61 * mult_milli * manual_milli
+        (num + 5_000_000) / 10_000_000
+    }
+}
+
+@export("content_mm")
+pub fn content_mm(mode_sol: i64, cmp_rows: i64, ans_len: i64, space: i64, enum_n: i64) -> i64 {
+    if mode_sol == 1 {
+        if cmp_rows > 0 {
+            8 + cmp_rows * 12
+        } else {
+            ceil_div(ans_len, 98) * 7 + 12
+        }
+    } else if cmp_rows > 0 {
+        8 + cmp_rows * row_mm(space, cmp_rows, 9)
+    } else if enum_n > 0 {
+        enum_n * row_mm(space, enum_n, 7)
+    } else {
+        space
+    }
+}
+
+@export("row_mm")
+pub fn row_mm(space: i64, n: i64, min_mm: i64) -> i64 {
+    if n <= 0 {
+        min_mm
+    } else {
+        std.num.max(min_mm, round_div_pos(space, n))
+    }
+}
+
+@export("old_height_x10")
+pub fn old_height_x10(q_len: i64, lines: i64) -> i64 {
+    (ceil_div(q_len, 95) * 8 + 16) * 10 + lines * 72
+}
+
+@export("q_height_mm")
+pub fn q_height_mm(q_len: i64, content: i64) -> i64 {
+    ceil_div(q_len, 105) * 7 + 5 + content + 4
+}
+
+@export("is_short")
+pub fn is_short(mode_sol: i64, cmp_rows: i64, ty: i64, space: i64, q_len: i64) -> i64 {
+    if mode_sol != 1 && cmp_rows <= 0 && ty != 3 && ty != 1 && space <= 26 && q_len <= 110 {
+        1
+    } else {
+        0
+    }
+}
+
+@export("grade_at")
+pub fn grade_at(i: i64, n: i64, total: i64) -> i64 {
+    if n <= 0 {
+        0
+    } else {
+        let base: i64 = total / n
+        let rem: i64 = total - base * n
+        if i < rem {
+            base + 1
+        } else {
+            base
+        }
+    }
+}
+
+@export("paginate_step")
+pub fn paginate_step(used: i64, h: i64, page_has_content: i64) -> i64 {
+    if used + h > 270 && page_has_content == 1 {
+        -(8 + h)
+    } else {
+        used + h
+    }
+}
+
+@export("shuffle_pick")
+pub fn shuffle_pick(seed: i64, i: i64) -> i64 {
+    if i <= 0 {
+        0
+    } else {
+        let h: u64 = mix64(seed.to_u64(), i.to_u64())
+        let span: u64 = i.to_u64() + 1u64
+        (h % span).to_i64()
+    }
+}
+
+@export("old_lines")
+pub fn old_lines(ty: i64, ans_len: i64) -> i64 {
+    if ty == 1 {
+        12
+    } else if ty == 2 {
+        2
+    } else {
+        std.num.clamp(ceil_div(ans_len, 85) + 1, 3, 26)
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(greet())?
+}
+
+test "greets" {
+    assert greet() == "hello from core\n"
+}
+
+test "test_base_lines" {
+    assert base_lines(200, 1, 5, 4, 11) == 11
+    assert base_lines(200, 1, 0, 0, 6) == 6
+    assert base_lines(200, 2, 5, 4, 11) == 1
+    assert base_lines(0, 0, 0, 0, 0) == 2
+    assert base_lines(98, 0, 0, 0, 0) == 2
+    assert base_lines(99, 0, 0, 0, 0) == 2
+    assert base_lines(196, 0, 0, 0, 0) == 2
+    assert base_lines(197, 0, 0, 0, 0) == 3
+    assert base_lines(3000, 0, 0, 0, 0) == 20
+    assert base_lines(50, 3, 6, 0, 0) == 6
+    assert base_lines(50, 3, 6, 4, 0) == 8
+    assert base_lines(700, 3, 5, 2, 0) == 8
+    assert base_lines(50, 0, 0, 12, 0) == 20
+}
+
+test "test_enum_clamp" {
+    assert enum_clamp(-5) == 3
+    assert enum_clamp(0) == 3
+    assert enum_clamp(3) == 3
+    assert enum_clamp(7) == 7
+    assert enum_clamp(10) == 10
+    assert enum_clamp(25) == 10
+}
+
+test "test_draw_auto" {
+    assert draw_auto(0) == 6
+    assert draw_auto(2) == 6
+    assert draw_auto(3) == 8
+    assert draw_auto(4) == 8
+    assert draw_auto(5) == 11
+    assert draw_auto(9) == 11
+}
+
+test "test_draw_size" {
+    assert draw_size(1) == 6
+    assert draw_size(2) == 8
+    assert draw_size(3) == 11
+    assert draw_size(99) == 8
+}
+
+test "test_space_mm" {
+    assert space_mm(0, 1000, 1000) == 0
+    assert space_mm(1, 1000, 1000) == 6
+    assert space_mm(4, 1000, 1000) == 24
+    assert space_mm(5, 1000, 1000) == 31
+    assert space_mm(10, 700, 1000) == 43
+    assert space_mm(10, 1000, 1250) == 76
+    assert space_mm(10, 500, 1000) == 31
+    assert space_mm(10, 1500, 1000) == 92
+    assert space_mm(2, 1000, 1000) == 12
+    assert space_mm(6, 700, 1200) == 31
+}
+
+test "test_content_mm" {
+    // mode_sol = 1 with comparison rows
+    assert content_mm(1, 3, 200, 50, 0) == 44
+    // mode_sol = 1 without comparison rows
+    assert content_mm(1, 0, 0, 50, 0) == 12
+    assert content_mm(1, 0, 98, 50, 0) == 19
+    assert content_mm(1, 0, 99, 50, 0) == 26
+    // student with comparison rows
+    assert content_mm(0, 3, 200, 10, 0) == 35
+    assert content_mm(0, 2, 200, 25, 0) == 34
+    assert content_mm(0, 3, 200, 31, 0) == 38
+    assert content_mm(0, 3, 200, 32, 0) == 41
+    // student without comparison rows
+    assert content_mm(0, 0, 200, 42, 0) == 42
+    assert content_mm(0, 0, 200, 13, 3) == 21
+    assert content_mm(0, 0, 200, 30, 3) == 30
+}
+
+test "test_q_height_mm" {
+    assert q_height_mm(0, 20) == 29
+    assert q_height_mm(1, 20) == 36
+    assert q_height_mm(105, 20) == 36
+    assert q_height_mm(106, 20) == 43
+    assert q_height_mm(210, 30) == 53
+}
+
+test "test_is_short" {
+    assert is_short(0, 0, 0, 26, 110) == 1
+    assert is_short(0, 0, 2, 10, 50) == 1
+    assert is_short(1, 0, 0, 20, 50) == 0
+    assert is_short(0, 2, 0, 20, 50) == 0
+    assert is_short(0, 0, 3, 20, 50) == 0
+    assert is_short(0, 0, 1, 20, 50) == 0
+    assert is_short(0, 0, 0, 27, 50) == 0
+    assert is_short(0, 0, 0, 20, 111) == 0
+}
+
+test "test_grade_at" {
+    assert grade_at(0, 3, 10) == 4
+    assert grade_at(1, 3, 10) == 3
+    assert grade_at(2, 3, 10) == 3
+    assert grade_at(0, 4, 10) == 3
+    assert grade_at(1, 4, 10) == 3
+    assert grade_at(2, 4, 10) == 2
+    assert grade_at(3, 4, 10) == 2
+    assert grade_at(0, 5, 20) == 4
+    assert grade_at(4, 5, 20) == 4
+    assert grade_at(0, 0, 10) == 0
+}
+
+test "test_paginate_step" {
+    assert paginate_step(200, 70, 1) == 270
+    assert paginate_step(200, 71, 1) == -79
+    assert paginate_step(200, 71, 0) == 271
+    assert paginate_step(0, 300, 0) == 300
+    assert paginate_step(10, 50, 1) == 60
+}
+
+test "test_shuffle_pick" {
+    assert shuffle_pick(42, 0) == 0
+    assert shuffle_pick(42, -3) == 0
+
+    // bounds check and determinism
+    let i: i64 = 1
+    while i <= 20 {
+        let j1: i64 = shuffle_pick(12345, i)
+        let j2: i64 = shuffle_pick(12345, i)
+        assert j1 == j2
+        assert j1 >= 0 && j1 <= i
+        i = i + 1
+    }
+
+    // different seeds yield different sequences
+    let diffs: i64 = 0
+    let k: i64 = 1
+    while k <= 20 {
+        if shuffle_pick(1, k) != shuffle_pick(2, k) {
+            diffs = diffs + 1
+        }
+        k = k + 1
+    }
+    assert diffs > 0
+}
+
+test "test_old_lines" {
+    assert old_lines(1, 500) == 12
+    assert old_lines(2, 500) == 2
+    assert old_lines(0, 0) == 3
+    assert old_lines(0, 85) == 3
+    assert old_lines(0, 170) == 3
+    assert old_lines(0, 171) == 4
+    assert old_lines(0, 5000) == 26
+}
+
+test "test_row_mm" {
+    assert row_mm(13, 3, 7) == 7
+    assert row_mm(30, 3, 7) == 10
+    assert row_mm(25, 2, 9) == 13
+    assert row_mm(10, 0, 9) == 9
+}
+
+test "test_old_height_x10" {
+    assert old_height_x10(95, 10) == 960
+    assert old_height_x10(96, 3) == 536
+}
