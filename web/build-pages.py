@@ -289,7 +289,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     index_html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     check(
         "index cards match program versions",
-        '<span class="card-version">1.2.14</span>' in index_html
+        '<span class="card-version">1.2.15</span>' in index_html
         and '<span class="card-version">1.3.22</span>' in index_html
         and "6,012 سؤال" in index_html,
     )
@@ -299,9 +299,10 @@ def verify_programs(decoded: dict[str, str]) -> None:
     lp = decoded["lesson-plan"]
 
     check(
-        "sijilli 1.2.14 top-level parent share handoff, latin pdf name, always-visible download, excel & 5MB guards",
-        "الإصدار 1.2.14" in sij
-        and 'content="1.2.14"' in sij
+        "sijilli 1.2.15 parent-bar save-first (plain download link, open-full-file new tab) + verified single application/pdf share file copied into parent, latin pdf name, excel & 5MB guards",
+        "الإصدار 1.2.15" in sij
+        and 'content="1.2.15"' in sij
+        and "1.2.14" not in sij
         and "1.2.13" not in sij
         and "__raadShareFile" in sij
         and "handToParentShare" in sij
@@ -309,11 +310,22 @@ def verify_programs(decoded: dict[str, str]) -> None:
         and "sijilli-grades.pdf" in sij
         and "كشف-درجات-" not in sij
         and "حفظ/تنزيل الملف" in sij
+        and "فتح الملف كاملًا" in sij
+        and '? "application/pdf"' in sij
         and "downloadBtn = framed" not in sij
         and "__raadShareFile" in index_html
         and "مشاركة الملف الآن (واتساب وتيليغرام)" in index_html
         and "حفظ/تنزيل الملف" in index_html
-        and "navigator.share({ files: [file] })" in index_html
+        and "فتح الملف كاملًا" in index_html
+        and 'id="raad-share-download" href="#" download>' in index_html
+        and 'id="raad-share-open" href="#" target="_blank" rel="noopener">' in index_html
+        and "raadShareMaterialize" in index_html
+        and "blob.arrayBuffer()" in index_html
+        and 'return "application/pdf";' in index_html
+        and "var shareData = { files: [file] };" in index_html
+        and "navigator.canShare(shareData)" in index_html
+        and "navigator.share(shareData)" in index_html
+        and "title:" not in index_html.split("var shareData")[1].split(";")[0]
         and "ألغيت المشاركة؛ الملف لم يُرسل" in index_html
         and "btn-telegram-publish" in sij
         and "مشاركة (واتساب وغيره)" in sij

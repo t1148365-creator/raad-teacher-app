@@ -663,7 +663,7 @@
         <div class="card-body">
           <div class="card-title-row">
             <span class="card-title">سجلّي</span>
-            <span class="card-version">1.2.14</span>
+            <span class="card-version">1.2.15</span>
           </div>
           <div class="card-desc">درجات الطلاب للصفوف الستة</div>
           <div class="card-meta">
@@ -779,7 +779,8 @@
     <p class="raad-share-status" id="raad-share-status"></p>
     <div class="raad-share-actions">
       <button type="button" class="btn-primary" id="raad-share-now">مشاركة الملف الآن (واتساب وتيليغرام)</button>
-      <a class="btn-secondary btn-link" id="raad-share-download" href="#" download target="_blank" rel="noopener">حفظ/تنزيل الملف</a>
+      <a class="btn-secondary btn-link" id="raad-share-download" href="#" download>حفظ/تنزيل الملف</a>
+      <a class="btn-secondary btn-link" id="raad-share-open" href="#" target="_blank" rel="noopener">فتح الملف كاملًا</a>
       <button type="button" class="btn-secondary raad-share-close" id="raad-share-close">إغلاق</button>
     </div>
   </div>
@@ -812,7 +813,26 @@
       // which some Safari versions reject alongside files). A refusal is
       // reported as a refusal: no silent download, no success claim, and
       // cancelling the system sheet stays a cancellation. The explicit
-      // save/download link and close button stay available throughout.
+      // save/download link, the open-full-file link and the close button
+      // stay available throughout.
+      //
+      // raad's report on 1.2.14: "حفظ ماكو للملف" and sharing to
+      // WhatsApp/Telegram did not deliver the file. Two gaps here:
+      // (1) the bar had no "فتح الملف كاملًا" escape hatch at the top
+      // level, and its only save link combined download with
+      // target="_blank", which iOS Safari treats as a preview
+      // navigation instead of a download (and in a home-screen app
+      // there may be no tab or Safari chrome to save from at all);
+      // (2) the shared File wrapped the iframe-realm Blob as-is, with
+      // whatever type it carried. Now the save link is a plain
+      // download link (no target), a separate open link (target,
+      // no download) opens the whole file in a new tab outside the
+      // frame so it can be saved from Safari's own share menu, and
+      // at handoff time the bytes are copied into this parent page
+      // and a parent-realm File is prebuilt and verified (single
+      // file, latin name, explicit application/pdf for .pdf, size
+      // equal to the handed-over Blob and > 0), so raad's tap shares
+      // that exact file alone: { files: [file] }, no title/text/url.
       var raadShareState = null;
       function raadShareEls() {
         return {
@@ -821,21 +841,70 @@
           status: document.getElementById("raad-share-status"),
           share: document.getElementById("raad-share-now"),
           download: document.getElementById("raad-share-download"),
+          open: document.getElementById("raad-share-open"),
           close: document.getElementById("raad-share-close")
         };
+      }
+      function raadShareType(name, blob) {
+        if (/\.pdf$/i.test(name)) return "application/pdf";
+        return (blob && blob.type) || "application/octet-stream";
+      }
+      function raadSharePointLinks(state) {
+        var els = raadShareEls();
+        if (els.download) {
+          els.download.href = state.url;
+          els.download.setAttribute("download", state.filename);
+          els.download.removeAttribute("target");
+        }
+        if (els.open) {
+          els.open.href = state.url;
+          els.open.removeAttribute("download");
+        }
+      }
+      // Copy the bytes into this page and prebuild the exact File the
+      // share tap will send, verified before it is trusted. Failure
+      // leaves the original Blob path in place; nothing is claimed.
+      function raadShareMaterialize(state) {
+        var blob = state.blob;
+        if (!blob || typeof blob.arrayBuffer !== "function") return;
+        var pending;
+        try { pending = blob.arrayBuffer(); } catch (e) { return; }
+        if (!pending || typeof pending.then !== "function") return;
+        pending.then(function (buf) {
+          if (raadShareState !== state) return;
+          if (!buf || buf.byteLength !== state.size || buf.byteLength <= 0) return;
+          var copy = new Blob([buf], { type: state.type });
+          var file = new File([copy], state.filename, {
+            type: state.type,
+            lastModified: Date.now()
+          });
+          if (!file || file.size !== state.size || file.size <= 0 ||
+              file.name !== state.filename || file.type !== state.type) return;
+          var url;
+          try { url = URL.createObjectURL(copy); } catch (e) { return; }
+          state.oldUrls.push(state.url);
+          state.blob = copy;
+          state.file = file;
+          state.url = url;
+          raadSharePointLinks(state);
+        }, function () { /* keep the handed-over Blob path */ });
       }
       function raadShareSetStatus(text) {
         var els = raadShareEls();
         if (els.status) els.status.textContent = text;
       }
       function raadShareClear() {
-        if (raadShareState && raadShareState.url) {
-          try { URL.revokeObjectURL(raadShareState.url); } catch (e) {}
+        if (raadShareState) {
+          var urls = [raadShareState.url].concat(raadShareState.oldUrls || []);
+          urls.forEach(function (u) {
+            if (u) { try { URL.revokeObjectURL(u); } catch (e) {} }
+          });
         }
         raadShareState = null;
         var els = raadShareEls();
         if (els.bar) els.bar.classList.remove("is-open");
         if (els.download) { els.download.removeAttribute("href"); els.download.removeAttribute("download"); }
+        if (els.open) { els.open.removeAttribute("href"); els.open.removeAttribute("download"); }
       }
       window.__raadShareFile = function (blob, filename) {
         if (!blob || typeof blob.size !== "number" || blob.size <= 0) return false;
@@ -844,52 +913,71 @@
         raadShareClear();
         var url;
         try { url = URL.createObjectURL(blob); } catch (e) { return false; }
-        raadShareState = { blob: blob, filename: name, url: url };
+        raadShareState = {
+          blob: blob, filename: name, url: url, oldUrls: [],
+          type: raadShareType(name, blob), size: blob.size, file: null
+        };
         var els = raadShareEls();
-        if (!els.bar || !els.share || !els.download) { raadShareClear(); return false; }
+        if (!els.bar || !els.share || !els.download || !els.open) { raadShareClear(); return false; }
         if (els.file) {
           els.file.textContent = name + " (" + Math.max(1, Math.round(blob.size / 1024)) + " KB)";
         }
-        els.download.href = url;
-        els.download.setAttribute("download", name);
+        raadSharePointLinks(raadShareState);
         els.bar.classList.add("is-open");
-        raadShareSetStatus("اضغط «مشاركة الملف الآن» واختر واتساب أو تيليغرام والمحادثة من قائمة هاتفك، أو «حفظ/تنزيل الملف» لحفظه على جهازك.");
+        raadShareSetStatus("اضغط «مشاركة الملف الآن» واختر واتساب أو تيليغرام والمحادثة من قائمة هاتفك، أو «حفظ/تنزيل الملف» لحفظه على جهازك، أو «فتح الملف كاملًا» لفتحه بتبويب جديد وحفظه من قائمة Safari.");
+        raadShareMaterialize(raadShareState);
         try { els.share.focus({ preventScroll: true }); } catch (e) {}
         return true;
       };
       (function bindRaadShareBar() {
         var els = raadShareEls();
-        if (!els.share || !els.download || !els.close) return;
+        if (!els.share || !els.download || !els.open || !els.close) return;
         els.share.addEventListener("click", function () {
           if (!raadShareState) {
             raadShareSetStatus("لا يوجد ملف جاهز الآن؛ ارجع إلى سجلّي وجهّز الملف من جديد.");
             return;
           }
-          var blob = raadShareState.blob;
-          var filename = raadShareState.filename;
-          var file = null;
-          try { file = new File([blob], filename, { type: blob.type || "application/octet-stream" }); }
-          catch (e) { file = null; }
-          if (!file || typeof navigator.share !== "function") {
-            raadShareSetStatus("المشاركة المباشرة غير متاحة في هذا المتصفح، ولم يُرسل الملف ولم يُنزَّل تلقائيًا. اضغط «حفظ/تنزيل الملف» لحفظه ثم أرسله من ملفاتك إلى واتساب أو تيليغرام.");
+          var state = raadShareState;
+          var filename = state.filename;
+          // The prebuilt parent-realm File when the byte copy finished;
+          // otherwise build it synchronously inside this same tap.
+          var file = state.file || null;
+          if (!file) {
+            try {
+              file = new File([state.blob], filename, {
+                type: state.type, lastModified: Date.now()
+              });
+            } catch (e) { file = null; }
+          }
+          // One file only, verified: latin name, explicit type
+          // (application/pdf for .pdf), nonzero size matching handoff.
+          if (!file || file.size <= 0 || file.size !== state.size ||
+              file.name !== filename || file.type !== state.type) {
+            raadShareSetStatus("الملف الجاهز غير سليم للمشاركة ولم يُرسل شيء. اضغط «حفظ/تنزيل الملف» أو «فتح الملف كاملًا» لحفظه ثم أرسله من ملفاتك إلى واتساب أو تيليغرام.");
             return;
           }
+          if (typeof navigator.share !== "function") {
+            raadShareSetStatus("المشاركة المباشرة غير متاحة في هذا المتصفح، ولم يُرسل الملف ولم يُنزَّل تلقائيًا. اضغط «حفظ/تنزيل الملف» أو «فتح الملف كاملًا» لحفظه ثم أرسله من ملفاتك إلى واتساب أو تيليغرام.");
+            return;
+          }
+          // The PDF alone: no title, no text, no url alongside it.
+          var shareData = { files: [file] };
           if (typeof navigator.canShare === "function") {
             var allowed = false;
-            try { allowed = navigator.canShare({ files: [file] }); } catch (e) { allowed = false; }
+            try { allowed = navigator.canShare(shareData); } catch (e) { allowed = false; }
             if (!allowed) {
-              raadShareSetStatus("هذا المتصفح لا يقبل مشاركة هذا الملف مباشرة، ولم يُرسل شيء ولم يُنزَّل تلقائيًا. اضغط «حفظ/تنزيل الملف» لحفظه ثم أرسله من ملفاتك.");
+              raadShareSetStatus("هذا المتصفح لا يقبل مشاركة هذا الملف مباشرة، ولم يُرسل شيء ولم يُنزَّل تلقائيًا. اضغط «حفظ/تنزيل الملف» أو «فتح الملف كاملًا» لحفظه ثم أرسله من ملفاتك.");
               return;
             }
           }
           var pending;
-          try { pending = navigator.share({ files: [file] }); }
+          try { pending = navigator.share(shareData); }
           catch (err) {
-            raadShareSetStatus("فشلت المشاركة (" + ((err && err.name) || "خطأ") + ") ولم يُرسل الملف ولم يُنزَّل تلقائيًا. جرّب «حفظ/تنزيل الملف» ثم أرسله من ملفاتك.");
+            raadShareSetStatus("فشلت المشاركة (" + ((err && err.name) || "خطأ") + ") ولم يُرسل الملف ولم يُنزَّل تلقائيًا. جرّب «حفظ/تنزيل الملف» أو «فتح الملف كاملًا» ثم أرسله من ملفاتك.");
             return;
           }
           if (!pending || typeof pending.then !== "function") {
-            raadShareSetStatus("تعذّر بدء المشاركة هنا ولم يُرسل الملف. اضغط «حفظ/تنزيل الملف» لحفظه ثم أرسله من ملفاتك.");
+            raadShareSetStatus("تعذّر بدء المشاركة هنا ولم يُرسل الملف. اضغط «حفظ/تنزيل الملف» أو «فتح الملف كاملًا» لحفظه ثم أرسله من ملفاتك.");
             return;
           }
           pending.then(function () {
@@ -898,13 +986,17 @@
             if (err && err.name === "AbortError") {
               raadShareSetStatus("ألغيت المشاركة؛ الملف لم يُرسل وباقٍ هنا متى ما حبيت تشاركه أو تحفظه.");
             } else {
-              raadShareSetStatus("فشلت المشاركة (" + ((err && err.name) || "خطأ") + ") ولم يُرسل الملف ولم يُنزَّل تلقائيًا. جرّب مرة ثانية، أو «حفظ/تنزيل الملف» ثم أرسله من ملفاتك إلى واتساب أو تيليغرام.");
+              raadShareSetStatus("فشلت المشاركة (" + ((err && err.name) || "خطأ") + ") ولم يُرسل الملف ولم يُنزَّل تلقائيًا. جرّب مرة ثانية، أو «حفظ/تنزيل الملف» أو «فتح الملف كاملًا» ثم أرسله من ملفاتك إلى واتساب أو تيليغرام.");
             }
           });
         });
         els.download.addEventListener("click", function () {
           if (!raadShareState) return;
-          raadShareSetStatus("يُفتح «" + raadShareState.filename + "» للحفظ/التنزيل؛ إن ظهرت معاينة بدل التنزيل فاحفظه من تلك الصفحة بزر المشاركة ثم «حفظ في الملفات».");
+          raadShareSetStatus("يُنزَّل «" + raadShareState.filename + "» إلى جهازك؛ إن لم يبدأ التنزيل أو ظهرت معاينة بدلًا منه فاضغط «فتح الملف كاملًا» واحفظه من ذلك التبويب بزر مشاركة Safari ثم «حفظ في الملفات».");
+        });
+        els.open.addEventListener("click", function () {
+          if (!raadShareState) return;
+          raadShareSetStatus("يُفتح «" + raadShareState.filename + "» كاملًا بتبويب جديد خارج البرنامج؛ احفظه من ذلك التبويب بزر مشاركة Safari ثم «حفظ في الملفات». إن لم يفتح تبويب فهو محجوب هنا، فجرّب «حفظ/تنزيل الملف» أو «مشاركة الملف الآن».");
         });
         els.close.addEventListener("click", raadShareClear);
       })();
