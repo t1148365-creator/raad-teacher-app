@@ -299,6 +299,37 @@
 
     body.program-open { overflow: hidden; }
 
+    /* Top-level file handoff: sijilli (inside the program iframe) passes
+       its ready Blob here; the share itself is started by raad's own tap
+       on this bar, at the top level, because iOS Safari can refuse
+       navigator.share from inside an iframe despite allow="web-share". */
+    .raad-share-bar {
+      position: fixed;
+      left: 12px; right: 12px;
+      bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+      z-index: 300;
+      max-width: 640px;
+      margin: 0 auto;
+      background: var(--surface);
+      color: var(--text);
+      border: 2px solid var(--brand);
+      border-radius: 18px;
+      padding: 14px;
+      box-shadow: 0 16px 40px rgba(0,0,0,.30);
+      display: none;
+    }
+    .raad-share-bar.is-open { display: block; }
+    .raad-share-title { font-weight: 800; font-size: 1.02rem; }
+    .raad-share-file {
+      direction: ltr; unicode-bidi: isolate; text-align: right;
+      color: var(--muted); font-size: .88rem; margin-top: 2px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .raad-share-status { margin: 8px 0 10px; line-height: 1.7; font-size: .95rem; }
+    .raad-share-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .raad-share-actions > * { flex: 1 1 42%; min-height: 52px; }
+    .raad-share-actions .raad-share-close { flex: 0 1 28%; }
+
     .program-card:hover {
       transform: translateY(-2px);
       border-color: var(--brand);
@@ -632,7 +663,7 @@
         <div class="card-body">
           <div class="card-title-row">
             <span class="card-title">سجلّي</span>
-            <span class="card-version">1.2.13</span>
+            <span class="card-version">1.2.14</span>
           </div>
           <div class="card-desc">درجات الطلاب للصفوف الستة</div>
           <div class="card-meta">
@@ -742,6 +773,17 @@
     </footer>
   </main>
 
+  <div class="raad-share-bar" id="raad-share-bar" role="status" aria-live="polite">
+    <div class="raad-share-title">الملف جاهز للمشاركة</div>
+    <div class="raad-share-file" id="raad-share-file" dir="ltr"></div>
+    <p class="raad-share-status" id="raad-share-status"></p>
+    <div class="raad-share-actions">
+      <button type="button" class="btn-primary" id="raad-share-now">مشاركة الملف الآن (واتساب وتيليغرام)</button>
+      <a class="btn-secondary btn-link" id="raad-share-download" href="#" download target="_blank" rel="noopener">حفظ/تنزيل الملف</a>
+      <button type="button" class="btn-secondary raad-share-close" id="raad-share-close">إغلاق</button>
+    </div>
+  </div>
+
   <script>
     (function () {
       "use strict";
@@ -761,6 +803,112 @@
       var ALLOWED_SECTIONS = ["sijilli", "generator", "lesson-plan"];
       var REQUIRED_SECTIONS = ["sijilli", "generator"];
       var tgIdbSaved = false;
+
+      // ---- Top-level file sharing for the embedded programs ----
+      // Sijilli hands its ready Blob to this parent page (same origin).
+      // Nothing is shared or downloaded at handoff time: raad taps
+      // "مشاركة الملف الآن" here, and navigator.share runs from the top
+      // level inside that fresh tap, with the file alone (no title/text,
+      // which some Safari versions reject alongside files). A refusal is
+      // reported as a refusal: no silent download, no success claim, and
+      // cancelling the system sheet stays a cancellation. The explicit
+      // save/download link and close button stay available throughout.
+      var raadShareState = null;
+      function raadShareEls() {
+        return {
+          bar: document.getElementById("raad-share-bar"),
+          file: document.getElementById("raad-share-file"),
+          status: document.getElementById("raad-share-status"),
+          share: document.getElementById("raad-share-now"),
+          download: document.getElementById("raad-share-download"),
+          close: document.getElementById("raad-share-close")
+        };
+      }
+      function raadShareSetStatus(text) {
+        var els = raadShareEls();
+        if (els.status) els.status.textContent = text;
+      }
+      function raadShareClear() {
+        if (raadShareState && raadShareState.url) {
+          try { URL.revokeObjectURL(raadShareState.url); } catch (e) {}
+        }
+        raadShareState = null;
+        var els = raadShareEls();
+        if (els.bar) els.bar.classList.remove("is-open");
+        if (els.download) { els.download.removeAttribute("href"); els.download.removeAttribute("download"); }
+      }
+      window.__raadShareFile = function (blob, filename) {
+        if (!blob || typeof blob.size !== "number" || blob.size <= 0) return false;
+        var name = String(filename || "sijilli-grades.pdf")
+          .replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, "-");
+        raadShareClear();
+        var url;
+        try { url = URL.createObjectURL(blob); } catch (e) { return false; }
+        raadShareState = { blob: blob, filename: name, url: url };
+        var els = raadShareEls();
+        if (!els.bar || !els.share || !els.download) { raadShareClear(); return false; }
+        if (els.file) {
+          els.file.textContent = name + " (" + Math.max(1, Math.round(blob.size / 1024)) + " KB)";
+        }
+        els.download.href = url;
+        els.download.setAttribute("download", name);
+        els.bar.classList.add("is-open");
+        raadShareSetStatus("اضغط «مشاركة الملف الآن» واختر واتساب أو تيليغرام والمحادثة من قائمة هاتفك، أو «حفظ/تنزيل الملف» لحفظه على جهازك.");
+        try { els.share.focus({ preventScroll: true }); } catch (e) {}
+        return true;
+      };
+      (function bindRaadShareBar() {
+        var els = raadShareEls();
+        if (!els.share || !els.download || !els.close) return;
+        els.share.addEventListener("click", function () {
+          if (!raadShareState) {
+            raadShareSetStatus("لا يوجد ملف جاهز الآن؛ ارجع إلى سجلّي وجهّز الملف من جديد.");
+            return;
+          }
+          var blob = raadShareState.blob;
+          var filename = raadShareState.filename;
+          var file = null;
+          try { file = new File([blob], filename, { type: blob.type || "application/octet-stream" }); }
+          catch (e) { file = null; }
+          if (!file || typeof navigator.share !== "function") {
+            raadShareSetStatus("المشاركة المباشرة غير متاحة في هذا المتصفح، ولم يُرسل الملف ولم يُنزَّل تلقائيًا. اضغط «حفظ/تنزيل الملف» لحفظه ثم أرسله من ملفاتك إلى واتساب أو تيليغرام.");
+            return;
+          }
+          if (typeof navigator.canShare === "function") {
+            var allowed = false;
+            try { allowed = navigator.canShare({ files: [file] }); } catch (e) { allowed = false; }
+            if (!allowed) {
+              raadShareSetStatus("هذا المتصفح لا يقبل مشاركة هذا الملف مباشرة، ولم يُرسل شيء ولم يُنزَّل تلقائيًا. اضغط «حفظ/تنزيل الملف» لحفظه ثم أرسله من ملفاتك.");
+              return;
+            }
+          }
+          var pending;
+          try { pending = navigator.share({ files: [file] }); }
+          catch (err) {
+            raadShareSetStatus("فشلت المشاركة (" + ((err && err.name) || "خطأ") + ") ولم يُرسل الملف ولم يُنزَّل تلقائيًا. جرّب «حفظ/تنزيل الملف» ثم أرسله من ملفاتك.");
+            return;
+          }
+          if (!pending || typeof pending.then !== "function") {
+            raadShareSetStatus("تعذّر بدء المشاركة هنا ولم يُرسل الملف. اضغط «حفظ/تنزيل الملف» لحفظه ثم أرسله من ملفاتك.");
+            return;
+          }
+          pending.then(function () {
+            raadShareSetStatus("تمت مشاركة «" + filename + "» ✓ تقدر تغلق هذا الشريط.");
+          }, function (err) {
+            if (err && err.name === "AbortError") {
+              raadShareSetStatus("ألغيت المشاركة؛ الملف لم يُرسل وباقٍ هنا متى ما حبيت تشاركه أو تحفظه.");
+            } else {
+              raadShareSetStatus("فشلت المشاركة (" + ((err && err.name) || "خطأ") + ") ولم يُرسل الملف ولم يُنزَّل تلقائيًا. جرّب مرة ثانية، أو «حفظ/تنزيل الملف» ثم أرسله من ملفاتك إلى واتساب أو تيليغرام.");
+            }
+          });
+        });
+        els.download.addEventListener("click", function () {
+          if (!raadShareState) return;
+          raadShareSetStatus("يُفتح «" + raadShareState.filename + "» للحفظ/التنزيل؛ إن ظهرت معاينة بدل التنزيل فاحفظه من تلك الصفحة بزر المشاركة ثم «حفظ في الملفات».");
+        });
+        els.close.addEventListener("click", raadShareClear);
+      })();
+
 
       function showBanner(id, text, kind) {
         var el = document.getElementById(id);
