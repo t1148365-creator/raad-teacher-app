@@ -19,7 +19,7 @@ PROGRAMS = ("sijilli", "generator", "lesson-plan")
 SECRET_RE = re.compile(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}")
 EXPECTED_BANK_QUESTIONS = 6012
 
-# Generator boot gate (web only, since 1.3.16; kept in 1.3.21). The old shell loaded every chunk
+# Generator boot gate (web only, since 1.3.16; kept in 1.3.22). The old shell loaded every chunk
 # as a deferred script with an onerror "?r=1" retry: a retried bank chunk
 # could arrive AFTER the app chunk had already run and thrown
 # "bank not loaded", leaving the placeholder on screen forever, and the
@@ -290,7 +290,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     check(
         "index cards match program versions",
         '<span class="card-version">1.2.12</span>' in index_html
-        and '<span class="card-version">1.3.21</span>' in index_html
+        and '<span class="card-version">1.3.22</span>' in index_html
         and "6,012 سؤال" in index_html,
     )
 
@@ -328,10 +328,22 @@ def verify_programs(decoded: dict[str, str]) -> None:
         gen.count("data:image/jpeg;base64,") >= 44,
         f"jpegs={gen.count('data:image/jpeg;base64,')}",
     )
-    # 1.3.21: raad corrected the one button: it now converts the
-    # sheet to expanded QUESTIONS the student answers on the same
-    # sheet (blank ruled/white space under each branch only, never
-    # any solution on the sheet); the old answers/solutions button
+    # 1.3.22: answer space on the questions sheet is distributed by
+    # item type (item.type, then branch kind/instruction): definition,
+    # function/location and multiple-choice get inline space beside
+    # the item (MCQ a small letter box), explain/enumerate/describe
+    # get space below, drawing a blank white area sized to the
+    # drawing and its labels, compare a blank two-column table, and
+    # fill-in-the-blank no extra space. Space is compact, estimated
+    # internally from solution length with per-type caps and no extra
+    # lines, never showing any solution; the sheet flows over A4
+    # pages (@page raad-aop, 10mm margins) without breaking an item
+    # and its space. Multiple-choice was already available in type
+    # selection and the grade-3 2026 وزاري template from the existing
+    # bank (verified by actual generation), so generation is
+    # unchanged. 1.3.21: raad corrected the one button: it converts
+    # the sheet to expanded QUESTIONS the student answers on the same
+    # sheet (never any solution on the sheet); the old solutions button
     # stays exactly as it was and alone shows solutions. The ten
     # paper features stay as they fit a questions sheet, without
     # touching generation or question pattern/order: per-question
@@ -344,8 +356,9 @@ def verify_programs(decoded: dict[str, str]) -> None:
     # before printing or sharing. Removed answer-sheet/Blood/
     # simple-gen modes stay removed.
     check(
-        "generator 1.3.21 questions-on-paper blank space only (no solutions on sheet) + ten paper features, generation & old solutions unchanged, removed modes absent",
-        "1.3.21" in gen
+        "generator 1.3.22 questions-on-paper type-distributed compact blank space (inline definition/function/MCQ, below explain/enumerate, white drawing area, compare table, no extra blank space; no solutions on sheet) + A4 flow + ten paper features, generation & old solutions unchanged, removed modes absent",
+        "1.3.22" in gen
+        and "1.3.21" not in gen
         and "1.3.20" not in gen
         and "1.3.19" not in gen
         and gen.count("تحويل إلى أسئلة بالورقة") == 1
@@ -355,6 +368,14 @@ def verify_programs(decoded: dict[str, str]) -> None:
         and gen.count("إرجاع الورقة طبيعية") == 1
         and "__raadAnswerOnPaper" in gen
         and "raad-aop" in gen
+        and "raad-aop-inline" in gen
+        and "raad-aop-mcq" in gen
+        and "raad-aop-draw" in gen
+        and "raad-aop-compare" in gen
+        and "raad-aop-blank" in gen
+        and "data-aop-kind" in gen
+        and "@page raad-aop{size:A4 portrait;margin:10mm}" in gen
+        and "اختيار من متعدد" in gen
         and "المزيد: طباعة ونسخ وحفظ" in gen
         and "معاينة قبل الطباعة أو المشاركة" in gen
         and "طباعة ورقة الأسئلة" in gen

@@ -1,9 +1,16 @@
-/* RaadTeacher generator: أسئلة بالورقة + مميزات الورقة (1.3.21).
+/* RaadTeacher generator: أسئلة بالورقة + مميزات الورقة (1.3.22).
    طلب raad: الزر يحوّل الورقة إلى أسئلة متوسعة يجاوب الطالب
-   بنفس الورقة: نفس نمطها وترتيبها وترويستها ومساحة جواب فارغة
-   (مسطرة أو بيضاء) تحت كل فرع فقط، بلا أي حل ظاهر بالورقة أبدًا،
-   وزر يرجعها طبيعية. زر الأجوبة/الحلول القديم يبقى نفسه تمامًا
-   وهو وحده يعرض الحلول، والتوليد بلا أي تغيير.
+   بنفس الورقة: نفس نمطها وترتيبها وترويستها، ومساحة جواب فارغة
+   موزعة حسب نوع كل نقطة: تعريف ووظيفة وموقع واختيار من متعدد
+   مساحتها مقابلة بنفس السطر، وعلل وعدد وشرح جوابها أسفلها،
+   ورسم فراغ أبيض بحجم الرسم وتأشيراته، وقارن جدول مقارنة فارغ،
+   وفراغات جوابها بنفس الفراغ بلا مساحة إضافية. المساحة مضغوطة
+   تلقائيًا بقدر طول الحل داخليًا فقط، وتتحد الأسئلة بورقة A4
+   وتكمل بالورقة البعدها بانسياب طبيعي بلا كسر النقطة ومساحتها.
+   بلا أي حل ظاهر بالورقة أبدًا، وزر يرجعها طبيعية. زر
+   الأجوبة/الحلول القديم يبقى نفسه تمامًا وهو وحده يعرض الحلول،
+   والتوليد بلا أي تغيير (اختيار من متعدد متاح أصلًا بنوع
+   الأسئلة وقالب ثالث وزاري نمط ٢٠٢٦ من أسئلة البنك نفسها).
    مميزات الورقة العشر بما يناسب ورقة الأسئلة، كلها بعد التوليد
    ولا تمسّ التوليد: مسافة يدوية لكل سؤال، طباعة ورقة الأسئلة
    المتوسعة وحدها، نسخ مرقمة والاسم من سجلّي إن توفر على الجهاز،
@@ -63,6 +70,18 @@
     ".raad-aop-warn{font-weight:800;color:#b3261e}",
     ".raad-aop{margin:4px 0 8px;padding:2px 6px 6px;border:1px dashed #9db8b2;border-radius:6px;text-indent:0;white-space:pre-wrap;overflow-wrap:anywhere;break-inside:avoid;page-break-inside:avoid}",
     ".raad-aop.ruled{background-image:repeating-linear-gradient(to bottom,transparent 0,transparent calc(var(--aop-line) - 1px),rgba(13,110,99,.28) calc(var(--aop-line) - 1px),rgba(13,110,99,.28) var(--aop-line))}",
+    ".sheet-page.raad-aop-on .sheet-item{break-inside:avoid;page-break-inside:avoid}",
+    ".raad-aop-inline{display:inline-block;vertical-align:bottom;margin:0 6px 2px;padding:0 4px;min-width:80px;max-width:100%;box-sizing:border-box;border:0;border-bottom:1.5px dotted #555;border-radius:0;text-indent:0;white-space:normal}",
+    ".raad-aop-inline.ruled{border:1px dashed #9db8b2;border-radius:6px}",
+    ".raad-aop-mcq{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin:0 6px;padding:0;box-sizing:border-box;border:1.5px solid #333;border-radius:6px;background:#fff;text-indent:0}",
+    ".raad-aop-draw{background:#fff!important;background-image:none!important}",
+    ".raad-aop-compare{padding:0;overflow:hidden}",
+    ".raad-aop-cmp{display:grid;grid-template-columns:1fr 1fr}",
+    ".raad-aop-cmp>div{box-sizing:border-box;border-bottom:1px dotted #999;padding:0 4px;min-height:var(--aop-line)}",
+    ".raad-aop-cmp>div:nth-child(odd){border-left:1px solid #999}",
+    ".raad-aop-cmp>div.raad-aop-cmp-head{background:#faf6e7;border-bottom:1.5px solid #666}",
+    ".raad-aop-cmp>div.ruled{background-image:repeating-linear-gradient(to bottom,transparent 0,transparent calc(var(--aop-line) - 1px),rgba(13,110,99,.28) calc(var(--aop-line) - 1px),rgba(13,110,99,.28) var(--aop-line))}",
+    ".raad-aop-blank{display:none;margin:0;padding:0;border:0}",
     ".raad-aop-ctl{display:flex;gap:4px;align-items:center;margin:0 0 2px;font-family:Tahoma,system-ui,sans-serif}",
     ".raad-aop-ctl button{border:1.5px solid #0d6e63;background:#fff;color:#0d6e63;border-radius:999px;min-width:34px;min-height:30px;font-size:14px;font-weight:800;cursor:pointer;padding:2px 9px}",
     ".raad-aop-left-note{font-weight:800;color:#666;margin:2px 0 6px}",
@@ -70,8 +89,9 @@
     ".raad-aop-preview{position:fixed;inset:0;z-index:99999;background:#e8e4d8;overflow:auto;padding:10px;font-family:Tahoma,system-ui,sans-serif}",
     ".raad-aop-preview .pv-bar{position:sticky;top:0;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;background:#fff;border:1.5px solid #0d6e63;border-radius:12px;padding:8px;margin:0 auto 10px;max-width:820px}",
     ".raad-aop-preview .pv-bar button{border:0;border-radius:999px;padding:9px 18px;font-size:14px;font-weight:800;cursor:pointer;background:#0d6e63;color:#fff;min-height:40px}",
-    ".raad-aop-preview .pv-sheet{margin:0 auto 14px;box-shadow:0 2px 14px rgba(0,0,0,.25)}",
-    "@media print{.raad-aop-bar,.raad-aop-ctl{display:none!important}.sheet-page.raad-aop-on{height:auto!important;overflow:visible!important}.raad-aop-preview{position:static;overflow:visible;padding:0;background:#fff}.raad-aop-preview .pv-bar{display:none!important}.raad-aop-preview .pv-sheet{box-shadow:none;margin:0}}"
+    ".raad-aop-preview .pv-sheet{margin:0 auto 14px;box-shadow:0 2px 14px rgba(0,0,0,.25);width:210mm;max-width:100%;min-height:297mm;box-sizing:border-box}",
+    "@page raad-aop{size:A4 portrait;margin:10mm}",
+    "@media print{.raad-aop-bar,.raad-aop-ctl{display:none!important}.sheet-page.raad-aop-on{page:raad-aop;height:auto!important;min-height:auto!important;overflow:visible!important;width:auto!important;max-width:100%!important;padding:0!important;zoom:1!important;break-inside:auto!important;page-break-inside:auto!important}.sheet-page.raad-aop-on .sheet-item{break-inside:avoid;page-break-inside:avoid}.raad-aop-preview{position:static;overflow:visible;padding:0;background:#fff}.raad-aop-preview .pv-bar{display:none!important}.raad-aop-preview .pv-sheet{box-shadow:none;margin:0}}"
   ].join("\n");
   document.head.appendChild(style);
 
@@ -119,16 +139,85 @@
     return "g" + hash((group.kind || "") + "|" + (first ? first.q : ""));
   }
 
-  function isDrawing(item, group) {
-    return (group && group.kind === "رسم") || String(item.type || "").indexOf("رسم") !== -1;
+  /* توزيع المساحة حسب نوع النقطة: item.type أولًا، ثم branch.kind،
+     ثم منطوق الفرع. الأنواع العامة (أخرى/مفتوح/أجب عما يأتي) لا
+     تحسم وحدها فتُترك للفرع أو لطول الحل (قصير مقابله، طويل أسفله). */
+  function kindFromName(name) {
+    switch (String(name || "").trim()) {
+      case "تعريف": case "تعاريف": case "ماذا نسمي": return "def";
+      case "وظيفة": case "ما وظيفة": case "موقع": case "موقع ووظيفة":
+        return "inline";
+      case "مسؤول": case "منشأ": case "مجموعة كروموسومية":
+      case "نوع النسيج": case "مثال": return "short";
+      case "اختيار من متعدد": case "صح وخطأ": return "mcq";
+      case "رسم": return "draw";
+      case "قارن": case "مقارنة": case "تشابه": return "compare";
+      case "فراغ": case "فراغات": return "blank";
+      case "علل": case "تعليل": case "تعاليل": return "below";
+      case "عدد": case "تعداد": case "عدّد": case "ميزة": return "list";
+      case "شرح/توضيح": case "شرح": case "ماذا يحدث": case "ماذا ينتج":
+      case "مسألة وراثة": case "طراز وراثي": case "نوع الوراثة":
+        return "explain";
+      default: return null;
+    }
   }
-  function estimateLines(item, group, fullWidth) {
-    var len = String(item.a || item.drawingNote || "").length;
-    var charsPerLine = (fullWidth ? 72 : 36) / state.fontScale;
-    var lines = Math.ceil(len / charsPerLine) + 1 + 2;
-    if (isDrawing(item, group)) lines += 9;
-    lines = Math.round(lines * state.spaceScale) + (state.delta[itemKey(item)] || 0);
-    return Math.max(2, Math.min(lines, 60));
+  function kindOf(item, branch, group) {
+    var kind = kindFromName(item.type) ||
+      kindFromName(branch && branch.kind) ||
+      kindFromName(group && group.kind);
+    if (kind) return kind;
+    var ins = String((branch && branch.instruction) || "");
+    if (/اختر|من بين الأقواس|الإجابة الصحيحة/.test(ins)) return "mcq";
+    if (/ارسم|رسم/.test(ins)) return "draw";
+    if (/قارن|مقارنة/.test(ins)) return "compare";
+    if (/فراغ/.test(ins)) return "blank";
+    if (/عرّف|عرف|تعريف|ماذا نسمي/.test(ins)) return "def";
+    if (/علل|علّل/.test(ins)) return "below";
+    if (/عدّد|عدد|اذكر/.test(ins)) return "list";
+    if (/موقع|وظيفة|أهمية/.test(ins)) return "inline";
+    if (/اشرح|وضح|ماذا يحدث/.test(ins)) return "explain";
+    return "auto";
+  }
+  function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
+  /* حجم المساحة مضغوطًا: من طول الحل داخليًا فقط بلا كتابة أي حل،
+     بلا أسطر إضافية زائدة، وبسقف معقول لكل نوع. المسافة اليدوية
+     (+/−) ومقياس حد الأوراق يعملان على كل نوع بما يناسبه. */
+  function spaceSpec(item, branch, group, fullWidth) {
+    var kind = kindOf(item, branch, group);
+    var len = String(item.a || "").length;
+    var delta = state.delta[itemKey(item)] || 0;
+    var scale = state.spaceScale;
+    if (kind === "auto") kind = len <= 60 ? "short" : "explain";
+    if (kind === "short" && len > 200) kind = "explain";
+    var spec = { kind: kind, lines: 0, width: 0, size: 0 };
+    if (kind === "def" || kind === "inline" || kind === "short") {
+      var base = clamp(Math.ceil(len / 42), len > 45 ? 2 : 1, 3);
+      spec.lines = clamp(Math.round(base * scale) + delta, 1, 6);
+      spec.width = clamp(Math.round((90 + len * 0.9) * scale) + delta * 30,
+        80, fullWidth ? 520 : 340);
+    } else if (kind === "mcq") {
+      spec.size = clamp(Math.round(36 * scale) + delta * 6, 24, 72);
+      spec.lines = 1;
+    } else if (kind === "blank") {
+      spec.lines = Math.max(0, delta); // الجواب بنفس الفراغ
+    } else if (kind === "draw") {
+      var noteLen = String(item.drawingNote || item.a || "").length;
+      var drawBase = clamp(6 + Math.ceil(noteLen / 80), 6, 9);
+      spec.lines = clamp(Math.round(drawBase * scale) + delta, 3, 16);
+    } else if (kind === "compare") {
+      var rows = clamp(Math.ceil(len / 120), 3, 6);
+      spec.lines = clamp(Math.round(rows * scale) + delta, 2, 10);
+    } else if (kind === "list") {
+      var listBase = clamp(Math.ceil(len / 58), 2, 6);
+      spec.lines = clamp(Math.round(listBase * scale) + delta, 1, 12);
+    } else if (kind === "below") {
+      var belowBase = clamp(Math.ceil(len / 50), 2, 4);
+      spec.lines = clamp(Math.round(belowBase * scale) + delta, 1, 10);
+    } else { // explain
+      var exBase = clamp(Math.ceil(len / 56), 2, 7);
+      spec.lines = clamp(Math.round(exBase * scale) + delta, 1, 14);
+    }
+    return spec;
   }
   function adjustWrapHeight(sheet) {
     var scaleDiv = sheet.parentElement;
@@ -146,7 +235,7 @@
     savedWrapHeight = null;
   }
   function clearBlocks(sheet) {
-    var blocks = (sheet || document).querySelectorAll(".raad-aop,.raad-aop-left-note");
+    var blocks = (sheet || document).querySelectorAll(".raad-aop,.raad-aop-left-note,.raad-aop-ctl");
     for (var i = 0; i < blocks.length; i++) blocks[i].remove();
     if (sheet) {
       sheet.classList.remove("raad-aop-on");
@@ -237,14 +326,65 @@
         continue;
       }
       var fullWidth = cell.style.width === "100%";
-      var block = document.createElement("div");
-      block.className = "raad-aop" + (state.ruled ? " ruled" : "");
-      block.setAttribute("dir", "rtl");
-      block.setAttribute("aria-label", "مساحة جواب الطالب");
-      block.style.minHeight = (estimateLines(item, group, fullWidth) * state.density) + "px";
-      if (withControls) block.appendChild(ctlRow(item, group, branch));
+      var spec = spaceSpec(item, branch, group, fullWidth);
       // مساحة فارغة فقط: لا حل ولا رسم حل ولا تأشيرات بالورقة أبدًا.
-      cell.appendChild(block);
+      var block;
+      if (spec.kind === "def" || spec.kind === "inline" || spec.kind === "short") {
+        // مقابله بنفس السطر بجانب النقطة.
+        block = document.createElement("span");
+        block.className = "raad-aop raad-aop-inline" + (state.ruled ? " ruled" : "");
+        block.style.width = spec.width + "px";
+        block.style.minHeight = (spec.lines * state.density) + "px";
+        cell.appendChild(block);
+        if (withControls) cell.appendChild(ctlRow(item, group, branch));
+      } else if (spec.kind === "mcq") {
+        // مربع اختيار صغير مقابله يكتب فيه الحرف، بلا حل ظاهر.
+        block = document.createElement("span");
+        block.className = "raad-aop raad-aop-mcq";
+        block.style.width = spec.size + "px";
+        block.style.height = Math.round(spec.size * 0.8) + "px";
+        block.setAttribute("aria-label", "مربع اختيار الإجابة: اكتب الحرف");
+        cell.appendChild(block);
+        if (withControls) cell.appendChild(ctlRow(item, group, branch));
+      } else if (spec.kind === "blank" && spec.lines === 0) {
+        // الجواب بنفس الفراغ: لا مساحة إضافية (علامة صفرية للعدّ فقط).
+        block = document.createElement("span");
+        block.className = "raad-aop raad-aop-blank";
+        cell.appendChild(block);
+        if (withControls) cell.appendChild(ctlRow(item, group, branch));
+      } else if (spec.kind === "compare") {
+        // جدول مقارنة فارغ بعمودين: صف عناوين ثم صفوف بقدر الحل.
+        block = document.createElement("div");
+        block.className = "raad-aop raad-aop-compare";
+        if (withControls) block.appendChild(ctlRow(item, group, branch));
+        var grid = document.createElement("div");
+        grid.className = "raad-aop-cmp";
+        for (var r = 0; r <= spec.lines; r++) {
+          for (var c = 0; c < 2; c++) {
+            var td = document.createElement("div");
+            td.className = (r === 0 ? "raad-aop-cmp-head" : "") +
+              (state.ruled && r > 0 ? " ruled" : "");
+            td.style.minHeight = state.density + "px";
+            grid.appendChild(td);
+          }
+        }
+        block.appendChild(grid);
+        cell.appendChild(block);
+      } else {
+        // أسفله: علل/عدد/شرح، ورسم فراغ أبيض بلا خطوط داخله.
+        block = document.createElement("div");
+        block.className = "raad-aop" +
+          (spec.kind === "draw" ? " raad-aop-draw" : (state.ruled ? " ruled" : ""));
+        block.style.minHeight = (spec.lines * state.density) + "px";
+        if (withControls) block.appendChild(ctlRow(item, group, branch));
+        cell.appendChild(block);
+      }
+      block.setAttribute("dir", "rtl");
+      if (!block.getAttribute("aria-label")) {
+        block.setAttribute("aria-label", "مساحة جواب الطالب");
+      }
+      block.setAttribute("data-aop-kind", spec.kind);
+      block.setAttribute("data-aop-lines", String(spec.lines));
       placed++;
     }
     sheet.classList.add("raad-aop-on");
@@ -301,7 +441,8 @@
     });
     return n;
   }
-  // عدد الأوراق التقديري من ارتفاع الورقة المتوسعة (A4 = 1122.5px عند 96dpi)
+  // عدد الأوراق التقديري من ارتفاع الورقة المتوسعة (A4 بهامش 10مم
+  // = نحو 1047px قابلة للطباعة عند 96dpi، والباقي يكمل بالورقة البعدها)
   function estPages() {
     var sheet = previewSheet();
     if (!sheet) return 0;
@@ -311,7 +452,7 @@
       var blocks = sheet.querySelectorAll(".raad-aop");
       for (var i = 0; i < blocks.length; i++) h += parseInt(blocks[i].style.minHeight, 10) || 0;
     }
-    return Math.max(1, Math.ceil(h / 1122.5));
+    return Math.max(1, Math.ceil(h / 1047));
   }
 
   // أسماء سجلّي قراءة فقط إن توفرت على نفس الجهاز/الأصل (RaadTeacher).
@@ -727,7 +868,9 @@
     openPreview: openPreview,
     shareSheet: shareSheet,
     sijilliNames: sijilliNames,
-    sheetText: sheetText
+    sheetText: sheetText,
+    kindOf: kindOf,
+    spaceSpec: spaceSpec
   };
   function start() {
     if (!document.body) { setTimeout(start, 100); return; }
