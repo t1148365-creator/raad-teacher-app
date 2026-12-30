@@ -17,7 +17,7 @@ RESOURCES = ROOT / "RaadTeacher" / "Resources"
 WEB_DIR = ROOT / "web"
 PROGRAMS = ("sijilli", "generator", "lesson-plan")
 SECRET_RE = re.compile(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}")
-EXPECTED_BANK_QUESTIONS = 6012
+EXPECTED_BANK_QUESTIONS = 6034
 
 # Generator boot gate (web only, since 1.3.16; kept in 1.3.22). The old shell loaded every chunk
 # as a deferred script with an onerror "?r=1" retry: a retried bank chunk
@@ -290,7 +290,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     check(
         "index cards match program versions",
         '<span class="card-version">1.2.17</span>' in index_html
-        and '<span class="card-version">1.3.22</span>' in index_html
+        and '<span class="card-version">1.3.23</span>' in index_html
         and "6,012 سؤال" in index_html,
     )
 
@@ -330,7 +330,11 @@ def verify_programs(decoded: dict[str, str]) -> None:
         and "-webkit-text-fill-color:#c62828" in sij
         and "تحميل قوائم (CSV/TXT)" in sij
         and "تحميل قوائم خارجية (ملغي)" not in sij
-        and "dedupeStudents" in sij,
+        and "dedupeStudents" in sij
+        and sij.index("<sheetPr>") < sij.index("<sheetViews>")
+        and sij.index("<pageMargins ") < sij.index("<pageSetup ")
+        and not re.search(r"<pageSetup\b[^>]*fitToPage=", sij)
+        and sij.index("<sheets>") < sij.index("<definedNames>"),
     )
 
     m = re.search(r"window\.__BIOLOGY_STANDALONE__=(\{.*?\});?\s*</script>", gen, re.S)
@@ -376,7 +380,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
     # simple-gen modes stay removed.
     check(
         "generator 1.3.22 questions-on-paper type-distributed compact blank space (inline definition/function/MCQ, below explain/enumerate, white drawing area, compare table, no extra blank space; no solutions on sheet) + A4 flow + ten paper features, generation & old solutions unchanged, removed modes absent",
-        "1.3.22" in gen
+        "1.3.23" in gen
         and "1.3.21" not in gen
         and "1.3.20" not in gen
         and "1.3.19" not in gen
@@ -681,8 +685,25 @@ def main() -> None:
     ):
         (out_dir / filename).write_bytes(make_icon_png(size))
 
+    (out_dir / "assets").mkdir(parents=True, exist_ok=True)
+    (out_dir / "assets" / "version.json").write_text('{"version": "1.3.23"}\n', encoding="utf-8")
+
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
 
+    sw_built = (out_dir / "sw.js").read_text(encoding="utf-8")
+    for block in ("CORE_ASSETS", "PROGRAM_ASSETS"):
+        m_sw = re.search(rf"const\s+{block}\s*=\s*\[(.*?)\];", sw_built, re.S)
+        if not m_sw:
+            raise SystemExit(f"sw.js missing {block}")
+        for rel in re.findall(r'"([^"]+)"', m_sw.group(1)):
+            if rel == "./":
+                continue
+            target = out_dir / rel.removeprefix("./")
+            if not target.is_file():
+                raise SystemExit(f"sw.js {block} references missing file: {rel}")
+
+    print(f"PASS sw.js precache assets verified")
+    print(f"PASS emitted assets/version.json (1.3.23)")
     print(f"PASS built {out_dir} with build_id={build_id}")
     for entry in sorted(out_dir.iterdir()):
         print(f"  - {entry.name}: {entry.stat().st_size:,} bytes")

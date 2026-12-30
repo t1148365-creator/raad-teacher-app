@@ -1,4 +1,4 @@
-/* RaadTeacher generator: أسئلة بالورقة + مميزات الورقة (1.3.22).
+/* RaadTeacher generator: أسئلة بالورقة + مميزات الورقة (1.3.23).
    طلب raad: الزر يحوّل الورقة إلى أسئلة متوسعة يجاوب الطالب
    بنفس الورقة: نفس نمطها وترتيبها وترويستها، ومساحة جواب فارغة
    موزعة حسب نوع كل نقطة: تعريف ووظيفة وموقع واختيار من متعدد
@@ -462,9 +462,37 @@
       if (!raw) return null;
       var data = JSON.parse(raw);
       var draft = readDraft();
-      var grade = draft && draft.grade;
-      var classes = data.classes || data;
-      var rows = classes && (classes[grade] || classes[String(grade)]);
+      var grade = Number(draft && draft.grade);
+      var classes = (data && data.state && data.state.classes) || (data && data.classes) || data;
+      if (!classes || typeof classes !== "object") return null;
+      var GRADE_LEVELS = {
+        1: "الأول متوسط",
+        2: "الثاني متوسط",
+        3: "الثالث متوسط",
+        4: "الرابع العلمي",
+        5: "الخامس العلمي",
+        6: "السادس العلمي"
+      };
+      var GRADE_PATTERNS = {
+        1: /الأول|اول/,
+        2: /الثاني|ثاني/,
+        3: /الثالث|ثالث/,
+        4: /الرابع|رابع/,
+        5: /الخامس|خامس/,
+        6: /السادس|سادس/
+      };
+      var rows = (GRADE_LEVELS[grade] && classes[GRADE_LEVELS[grade]]) ||
+        classes[grade] || classes[String(grade)] || null;
+      if (!Array.isArray(rows) && GRADE_PATTERNS[grade]) {
+        var re = GRADE_PATTERNS[grade];
+        var keys = Object.keys(classes);
+        for (var k = 0; k < keys.length; k++) {
+          if (re.test(keys[k]) && Array.isArray(classes[keys[k]])) {
+            rows = classes[keys[k]];
+            break;
+          }
+        }
+      }
       if (!Array.isArray(rows)) return null;
       var names = rows.map(function (r) {
         return String((r && (r.name || r.student || r[0])) || "").trim();

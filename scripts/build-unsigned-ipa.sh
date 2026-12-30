@@ -73,9 +73,10 @@ for f in "$G2" "$S" "$L"; do
 done
 ok "three bundles decode to non-empty complete HTML"
 
-# Sijilli 1.2.7
-G 'الإصدار 1.2.7' "$S"
-G 'content="1.2.7"' "$S"
+# Sijilli 1.2.17
+G 'الإصدار 1.2.17' "$S"
+G 'content="1.2.17"' "$S"
+N '1.2.16' "$S"
 G 'btn-telegram-publish' "$S"
 G 'مشاركة (واتساب وغيره)' "$S"
 N 'vertical="middle"' "$S"
@@ -83,16 +84,43 @@ G 'excelSheetName' "$S"
 G 'MAX_IMPORT_BYTES' "$S"
 G 'function gradeCells' "$S"
 G 'function splitCells' "$S"
+G 'dedupeStudents' "$S"
+G 'sijilli-grades.pdf' "$S"
 G '-webkit-text-fill-color:#c62828' "$S"
-ok "sijilli 1.2.7 gates (publish buttons, Excel XML, 5MB import guard, grade parsers)"
+python3 - "$S" <<'PYEOF'
+import re, sys
+sij = open(sys.argv[1], encoding="utf-8").read()
+assert sij.index("<sheetPr>") < sij.index("<sheetViews>"), "FAIL sijilli sheetPr must precede sheetViews"
+assert sij.index("<pageMargins ") < sij.index("<pageSetup "), "FAIL sijilli pageMargins must precede pageSetup"
+assert not re.search(r"<pageSetup\b[^>]*fitToPage=", sij), "FAIL sijilli pageSetup must not contain fitToPage"
+assert sij.index("<sheets>") < sij.index("<definedNames>"), "FAIL sijilli sheets must precede definedNames"
+print("PASS sijilli OOXML element order")
+PYEOF
+ok "sijilli 1.2.17 gates (publish buttons, Excel XML & OOXML order, 5MB import guard, grade parsers, dedupeStudents, latin PDF)"
 
-# Generator 1.3.7 (bank 5935, checked in web/build-pages.py)
-G '1.3.7' "$G2"
+# Generator 1.3.23 (bank 6034, 0 unsolved, >=44 JPEGs)
+G '1.3.23' "$G2"
+N '1.3.21' "$G2"
+G '__raadAnswerOnPaper' "$G2"
 G 'نوع خط الورقة وحجمه' "$G2"
 N './assets/' "$G2"
 G 'localStorage.getItem' "$G2"
 N '__raadStorage' "$G2"
-ok "generator 1.3.7 gates (native storage, no ./assets/, no legacy storage key)"
+python3 - "$G2" <<'PYEOF'
+import json, re, sys
+gen = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"window\.__BIOLOGY_STANDALONE__=(\{.*?\});?\s*</script>", gen, re.S)
+assert m is not None, "FAIL generator standalone bank missing"
+bank = json.loads(m.group(1))
+qs = bank["questions"]
+assert len(qs) == 6034, f"FAIL generator bank count {len(qs)} != 6034"
+unsolved = sum(1 for x in qs if x.get("needsAnswer")) + sum(1 for x in qs if not str(x.get("a") or "").strip())
+assert unsolved == 0, f"FAIL generator unsolved={unsolved}"
+jpegs = gen.count("data:image/jpeg;base64,")
+assert jpegs >= 44, f"FAIL generator jpegs={jpegs} < 44"
+print(f"PASS generator bank count={len(qs)} unsolved={unsolved} jpegs={jpegs}")
+PYEOF
+ok "generator 1.3.23 gates (6034 bank, 0 unsolved, >=44 JPEGs, AOP, native storage, no ./assets/, no legacy storage key)"
 
 # Lesson plan 1.13.0
 G 'الخطة اليومية والسنوية' "$L"
