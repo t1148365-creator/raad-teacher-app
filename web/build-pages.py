@@ -291,7 +291,7 @@ def verify_programs(decoded: dict[str, str]) -> None:
         "index cards match program versions",
         '<span class="card-version">1.2.17</span>' in index_html
         and '<span class="card-version">1.3.23</span>' in index_html
-        and "6,012 سؤال" in index_html,
+        and "6,034 سؤال" in index_html,
     )
 
     sij = decoded["sijilli"]
