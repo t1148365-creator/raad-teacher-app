@@ -24,6 +24,12 @@ const PROGRAM_ASSETS = [
   "./generator.html"
 ];
 const CARRY_OVER = [];
+// Content-hash generator chunks and the lazy PDF/OCR payloads live in a
+// persistent cache that survives shell updates: unchanged chunks are
+// never re-downloaded just because a new build published. Their file
+// names carry a content hash or a library version, so cache-first here
+// can never serve a stale payload.
+const PAYLOAD_CACHE = "raad-teacher-payloads-v1";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -51,7 +57,7 @@ self.addEventListener("activate", (event) => {
       const cache = await caches.open(CACHE_NAME);
       const keys = await caches.keys();
       for (const key of keys) {
-        if (!key.startsWith("raad-teacher-web-") || key === CACHE_NAME) continue;
+        if (!key.startsWith("raad-teacher-web-") || key === CACHE_NAME || key === PAYLOAD_CACHE) continue;
         const old = await caches.open(key);
         // Carry the heavy generator page over so a shell-only update does
         // not force a fresh ~3.1MB download before it can open instantly.
@@ -88,14 +94,16 @@ self.addEventListener("fetch", (event) => {
   // background revalidation (their names change with each build).
   const isGeneratorPayload =
     /\/generator-(bank|app\d+)-[^/]+\.js$/.test(url.pathname) ||
-    url.pathname.includes("/assets/gen-");
+    /\/(pdf-solver|pdfjs)-[a-z0-9]{10}\.(js|mjs)$/.test(url.pathname) ||
+    url.pathname.includes("/assets/gen-") ||
+    url.pathname.includes("/ocr/");
 
   const networkFetch = () =>
     fetch(req).then((response) => {
       if (response && response.ok && response.type === "basic") {
         const copy = response.clone();
         caches
-          .open(CACHE_NAME)
+          .open(isGeneratorPayload ? PAYLOAD_CACHE : CACHE_NAME)
           .then((cache) => cache.put(req, copy))
           .catch(() => {});
       }
@@ -128,7 +136,10 @@ self.addEventListener("fetch", (event) => {
   // background so the next open is fresh; versioned generator payloads
   // are never re-downloaded just for opening them.
   event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then((cached) => {
+    (isGeneratorPayload
+      ? caches.open(PAYLOAD_CACHE).then((c) => c.match(req, { ignoreSearch: true }))
+      : caches.match(req, { ignoreSearch: true })
+    ).then((cached) => {
       if (cached) {
         if (!isGeneratorPayload) event.waitUntil(networkFetch().catch(() => {}));
         return cached;

@@ -19,6 +19,118 @@ PROGRAMS = ("sijilli", "generator", "lesson-plan")
 SECRET_RE = re.compile(r"[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}")
 EXPECTED_BANK_QUESTIONS = 6034
 
+# Web-only generator speed + PDF solver + lazy Arabic OCR (2027-01-01,
+# raad approved all): the bank chunk is compact-encoded (dictionaries for
+# repeated strings, default values dropped) with an exact-reconstruction
+# assertion below, generator chunks are named by content hash and
+# preloaded in parallel while the boot gate still executes them
+# sequentially, shell icons/manifest are external files instead of
+# base64 data URIs, and the "تحويل إلى أسئلة بالورقة" chunk is dropped
+# from the WEB bundle only (the iOS resource keeps it untouched). The
+# PDF-solver chunk, pdf.js and every OCR file are separate lazy payloads
+# fetched only on demand, so opening the generator downloads zero bytes
+# of them. Version stays 1.3.23.
+BANK_DEFAULTS = {
+    "years": [], "freq": 1, "recent": False, "newIdea": False,
+    "newIdeaReason": "", "needsAnswer": False, "image": "", "imageUrl": "",
+    "drawingNote": "", "midyearTag": "", "excluded": False,
+}
+BANK_DICT_COLS = ["chapter", "type", "answerSource", "source", "origin", "difficulty", "topic"]
+
+
+def compact_bank(body: str) -> str:
+    """Compact-encode the bank chunk; reconstruction must be exact."""
+    bank = json.loads(body[body.index("=") + 1:].rstrip().rstrip(";"))
+    qs = bank["questions"]
+    if len(qs) != EXPECTED_BANK_QUESTIONS:
+        raise SystemExit(f"compact bank: expected {EXPECTED_BANK_QUESTIONS} questions, got {len(qs)}")
+    cols = list(qs[0].keys())
+    dicts = {c: sorted(set(q[c] for q in qs)) for c in BANK_DICT_COLS}
+    idx = {c: {v: i for i, v in enumerate(dicts[c])} for c in BANK_DICT_COLS}
+    rows = []
+    for q in qs:
+        row = []
+        for c in cols:
+            v = q.get(c, BANK_DEFAULTS.get(c))
+            if c in BANK_DEFAULTS and v == BANK_DEFAULTS[c]:
+                row.append(None)
+            elif c == "answerSource" and v == q.get("source"):
+                row.append(-1)
+            elif c in idx:
+                row.append(idx[c][v])
+            else:
+                row.append(v)
+        if "reviewStatus" in q:
+            row.append(q["reviewStatus"])
+        rows.append(row)
+    # Exact reconstruction check (mirror of the JS decoder below).
+    rec = []
+    for row in rows:
+        q = {}
+        for i, c in enumerate(cols):
+            v = row[i]
+            if v is None:
+                v = BANK_DEFAULTS[c]
+            elif c == "answerSource" and v == -1:
+                v = dicts["source"][row[cols.index("source")]]
+            elif c in dicts:
+                v = dicts[c][v]
+            q[c] = v
+        if len(row) > len(cols):
+            q["reviewStatus"] = row[-1]
+        rec.append(q)
+    if rec != qs:
+        raise SystemExit("compact bank: reconstruction mismatch, refusing to publish")
+    payload = {"v": bank.get("version"), "g": bank.get("generatedAt"), "c": cols, "d": dicts, "r": rows}
+    js = (
+        "window.__BIOLOGY_STANDALONE__=(function(p){var D={years:[],freq:1,recent:false,"
+        "newIdea:false,newIdeaReason:'',needsAnswer:false,image:'',imageUrl:'',drawingNote:'',"
+        "midyearTag:'',excluded:false},si=p.c.indexOf('source'),qs=new Array(p.r.length);"
+        "for(var i=0;i<p.r.length;i++){var row=p.r[i],q={};for(var k=0;k<p.c.length;k++){"
+        "var c=p.c[k],v=row[k];if(v===null)v=D[c];"
+        "else if(c==='answerSource'&&v===-1)v=p.d.source[row[si]];"
+        "else if(p.d[c])v=p.d[c][v];q[c]=v;}"
+        "if(row.length>p.c.length)q.reviewStatus=row[row.length-1];qs[i]=q;}"
+        "return{version:p.v,generatedAt:p.g,questions:qs};})("
+        + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        + ");"
+    )
+    print(f"PASS compact bank exact reconstruction ({len(qs)} questions, {len(js.encode()):,} bytes)")
+    return js
+
+
+# Lazy PDF-solver button (~1.1KB): the solver chunk, pdf.js and OCR
+# files load only when raad presses it / asks for OCR, never on open.
+# __PDF_SOLVER_FILE__ is stamped with the content-hash file name.
+PDF_SOLVER_BUTTON = """
+<script>
+/* زر خانة حل PDF: القطعة ومكتبة قراءة PDF وOCR تُحمَّل كسولًا عند الضغط فقط، فلا تبطئ فتح المولّد */
+(function(){var b=document.createElement("button");b.type="button";b.id="raad-pdf-solver-btn";b.textContent="حل أسئلة PDF";
+b.style.cssText="position:fixed;left:12px;bottom:76px;z-index:99997;background:#2f6f63;color:#fff;border:0;border-radius:999px;padding:12px 20px;font-size:16px;font-weight:700;cursor:pointer;min-height:44px;box-shadow:0 4px 16px rgba(0,0,0,.25)";
+b.onclick=function(){if(window.__raadPdfSolver){window.__raadPdfSolver.open();return;}
+b.disabled=true;b.textContent="جارٍ فتح الخانة…";
+var s=document.createElement("script");s.src="./__PDF_SOLVER_FILE__";
+s.onload=function(){b.disabled=false;b.textContent="حل أسئلة PDF";};
+s.onerror=function(){b.disabled=false;b.textContent="حل أسئلة PDF";alert("تعذّر تحميل خانة حل PDF، تحقق من الإنترنت ثم أعد المحاولة.");};
+document.body.appendChild(s);};
+function add(){if(document.documentElement.getAttribute("data-raad-boot")==="booted"){document.body.appendChild(b);}else setTimeout(add,300);}
+add();})();
+</script>
+"""
+
+# Lazy payloads copied verbatim (pdf-solver/pdfjs get content-hash names
+# at build time; OCR files get versioned names so the persistent
+# payload cache can never serve a stale library). Source paths are
+# web/-relative, destination paths are output-relative.
+PDF_SOLVER_FILE = ""  # stamped in main() with the content-hash name
+OCR_PAYLOADS = {
+    "ocr/tesseract.min.js": "ocr/tesseract-6.0.1.min.js",
+    "ocr/worker.min.js": "ocr/worker-6.0.1.min.js",
+    "ocr/tesseract-core-simd-lstm.wasm.js": "ocr/core-6.1.2/tesseract-core-simd-lstm.wasm.js",
+    "ocr/tesseract-core-lstm.wasm.js": "ocr/core-6.1.2/tesseract-core-lstm.wasm.js",
+    "ocr/ara.traineddata.gz.b64": "ocr/ara-4.0.0.traineddata.gz.b64",
+}
+
 # Generator boot gate (web only, since 1.3.16; kept in 1.3.22). The old shell loaded every chunk
 # as a deferred script with an onerror "?r=1" retry: a retried bank chunk
 # could arrive AFTER the app chunk had already run and thrown
@@ -270,7 +382,9 @@ def compute_build_id() -> str:
     h = hashlib.sha256()
     for name in PROGRAMS:
         h.update((RESOURCES / f"{name}.html.gz.b64").read_bytes())
-    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js", "altstore-source.json", "fonts.css"):
+    for fname in ("index.html", "web-shell.js", "manifest.webmanifest", "sw.js", "altstore-source.json", "fonts.css", "pdf-solver.js", "pdfjs.mjs"):
+        h.update((WEB_DIR / fname).read_bytes())
+    for fname in OCR_PAYLOADS:
         h.update((WEB_DIR / fname).read_bytes())
     return h.hexdigest()[:10]
 
@@ -508,6 +622,7 @@ def split_heavy_program(html: str, program: str, build_id: str, out_dir: pathlib
 
     counter = 0
     generator_chunks: list[dict] = []
+    dropped: list[str] = []
 
     def extract_script(match: re.Match) -> str:
         nonlocal counter
@@ -520,7 +635,18 @@ def split_heavy_program(html: str, program: str, build_id: str, out_dir: pathlib
         # Deferred classic scripts and modules execute in document order.
         counter += 1
         is_bank = "__BIOLOGY_STANDALONE__" in body[:200]
-        if is_bank:
+        if program == "generator" and "__raadAnswerOnPaper" in body:
+            # Web only: drop the whole "تحويل إلى أسئلة بالورقة" chunk
+            # (button + ten paper features). The iOS resource is
+            # untouched and keeps the feature.
+            dropped.append(body)
+            return ""
+        if program == "generator":
+            if is_bank:
+                body = compact_bank(body)
+            digest = hashlib.sha256(body.encode("utf-8")).hexdigest()[:10]
+            name = f"{program}-{'bank' if is_bank else f'app{counter}'}-{digest}.js"
+        elif is_bank:
             name = f"{program}-bank-{build_id}.js"
         else:
             name = f"{program}-app{counter}-{build_id}.js"
@@ -564,6 +690,39 @@ def split_heavy_program(html: str, program: str, build_id: str, out_dir: pathlib
             f"PASS generator boot gate ({len(generator_chunks)} chunks sequential, "
             f"bank verified == {EXPECTED_BANK_QUESTIONS} before app, 3 cache-bypass retries)"
         )
+        if len(dropped) != 1 or "تحويل إلى أسئلة بالورقة" not in dropped[0]:
+            raise SystemExit(
+                f"web answer-on-paper removal: expected exactly 1 dropped chunk "
+                f"carrying the feature, got {len(dropped)}"
+            )
+        # External icons/manifest instead of base64 data URIs in the shell.
+        html = re.sub(r'<link rel="manifest" href="data:[^"]+" />',
+                      '<link rel="manifest" href="./manifest.webmanifest" />', html)
+        html = re.sub(r'<link rel="icon" type="image/png" sizes="192x192" href="data:[^"]+" />',
+                      '<link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />', html)
+        html = re.sub(r'<link rel="apple-touch-icon" sizes="180x180" href="data:[^"]+" />',
+                      '<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />', html)
+        # Parallel preload (download) of every chunk; the boot gate still
+        # executes them sequentially and verifies the bank first.
+        preload = "\n".join(
+            f'<link rel="preload" as="script" href="./{c["name"]}" '
+            f'fetchpriority="{"high" if c["bank"] or "app6" in c["name"] else "low"}" />'
+            for c in generator_chunks
+        )
+        html = html.replace("</head>", preload + "\n</head>", 1)
+        # Lazy PDF-solver button after the boot gate.
+        button = PDF_SOLVER_BUTTON.replace("__PDF_SOLVER_FILE__", PDF_SOLVER_FILE)
+        if "__PDF_SOLVER_FILE__" in button:
+            raise SystemExit("pdf solver button: unreplaced file token")
+        html = html.replace("</body>", button + "</body>", 1)
+        # Output gates: the removed feature and lazy payloads must not
+        # leak into the shell (zero OCR/PDF bytes on generator open).
+        for marker in ("تحويل إلى أسئلة بالورقة", "__raadAnswerOnPaper", "ocr/", "tesseract"):
+            if marker in html:
+                raise SystemExit(f"generator shell must not contain {marker!r}")
+        if 'rel="preload"' not in html or "raad-pdf-solver-btn" not in html:
+            raise SystemExit("generator shell missing preload links or PDF button")
+        print("PASS web answer-on-paper chunk dropped, preload + external icons + lazy PDF button in shell")
         print(f"PASS {program} scripts split in order ({counter} files), shell {len(html):,} chars")
         return html
     # Blank-page watchdog: if the app scripts failed to load/boot (mixed
@@ -659,6 +818,30 @@ def main() -> None:
 
     verify_programs(decoded)
 
+    # Lazy PDF/OCR payloads: content-hash names for the solver + pdf.js
+    # (the solver source carries a __PDFJS_FILE__ token stamped here),
+    # versioned names for OCR. None of them is referenced by the
+    # generator shell except the solver file name inside the button's
+    # click handler, so opening the generator fetches none of them.
+    global PDF_SOLVER_FILE
+    pdfjs_body = (WEB_DIR / "pdfjs.mjs").read_bytes()
+    pdfjs_name = f"pdfjs-{hashlib.sha256(pdfjs_body).hexdigest()[:10]}.mjs"
+    (out_dir / pdfjs_name).write_bytes(pdfjs_body)
+    solver_src = (WEB_DIR / "pdf-solver.js").read_text(encoding="utf-8")
+    if "__PDFJS_FILE__" not in solver_src:
+        raise SystemExit("pdf-solver.js missing __PDFJS_FILE__ token")
+    solver_body = solver_src.replace("__PDFJS_FILE__", pdfjs_name)
+    PDF_SOLVER_FILE = f"pdf-solver-{hashlib.sha256(solver_body.encode('utf-8')).hexdigest()[:10]}.js"
+    (out_dir / PDF_SOLVER_FILE).write_text(solver_body, encoding="utf-8")
+    for src_rel, dst_rel in OCR_PAYLOADS.items():
+        src_path = WEB_DIR / src_rel
+        if not src_path.is_file():
+            raise SystemExit(f"missing lazy OCR payload: web/{src_rel}")
+        dst_path = out_dir / dst_rel
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src_path, dst_path)
+    print(f"PASS lazy PDF/OCR payloads emitted ({PDF_SOLVER_FILE}, {pdfjs_name}, {len(OCR_PAYLOADS)} OCR files)")
+
     for name in PROGRAMS:
         split = split_heavy_program(decoded[name], name, build_id, out_dir)
         injected = inject_web_shell(split, name, build_id)
@@ -689,6 +872,20 @@ def main() -> None:
     (out_dir / "assets" / "version.json").write_text('{"version": "1.3.23"}\n', encoding="utf-8")
 
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
+
+    # Final output gates (web bundle): removed feature absent from every
+    # emitted program file, lazy payloads present, bank chunk emitted.
+    for emitted in sorted(out_dir.glob("*.html")) + sorted(out_dir.glob("generator-*.js")):
+        text = emitted.read_text(encoding="utf-8")
+        if "تحويل إلى أسئلة بالورقة" in text or "__raadAnswerOnPaper" in text:
+            raise SystemExit(f"removed answer-on-paper feature leaked into {emitted.name}")
+    bank_files = sorted(out_dir.glob("generator-bank-*.js"))
+    if len(bank_files) != 1:
+        raise SystemExit(f"expected exactly one generator bank chunk, got {len(bank_files)}")
+    for rel in [PDF_SOLVER_FILE] + list(OCR_PAYLOADS.values()):
+        if not (out_dir / rel).is_file():
+            raise SystemExit(f"lazy payload missing from output: {rel}")
+    print("PASS output gates: answer-on-paper absent, one bank chunk, lazy PDF/OCR payloads present")
 
     sw_built = (out_dir / "sw.js").read_text(encoding="utf-8")
     for block in ("CORE_ASSETS", "PROGRAM_ASSETS"):
